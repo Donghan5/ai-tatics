@@ -1,0 +1,178 @@
+"""CLI command handlers for Milestone 2: init, interview, validate, regenerate, preset."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from typing import TextIO
+
+from ai_tactics.application.harness_use_cases import HarnessApplyResult, HarnessUseCases
+from ai_tactics.cli.envelope import build_error_envelope, build_success_envelope, dump_envelope
+from ai_tactics.cli.harness_renderer import (
+    apply_result_to_dict,
+    render_apply_result_text,
+    render_preset_list_text,
+    render_preset_show_text,
+    render_validation_text,
+    validation_result_to_dict,
+)
+from ai_tactics.cli.interview_ui import confirm_diff_apply, prompt_init_mode, run_interactive_interview
+from ai_tactics.domain.errors import ConfigValidationError, ExitCode, TacticsError
+from ai_tactics.domain.interview import InterviewSession, create_default_session
+from ai_tactics.domain.preset import preset_to_dict
+from ai_tactics.domain.profile import ProjectProfile
+from ai_tactics.domain.scan import ProjectScanReport
+
+
+def _emit(json_mode: bool, command: str, status: str, data: dict[str, object], text: str, out: TextIO) -> int:
+    if json_mode:
+        print(dump_envelope(build_success_envelope(command, status, data)), file=out)
+    else:
+        print(text, file=out)
+    return int(ExitCode.SUCCESS)
+
+
+def _require_interactive(args: argparse.Namespace) -> None:
+    if args.non_interactive or not sys.stdin.isatty():
+        raise TacticsError(
+            "INTERACTIVE_REQUIRED",
+            "Interactive interview requires a terminal and cannot run with --non-interactive.",
+            ExitCode.INPUT_ERROR,
+        )
+    if args.json_output:
+        raise TacticsError(
+            "INTERACTIVE_JSON_CONFLICT",
+            "Interactive prompts cannot be combined with --json.",
+            ExitCode.INPUT_ERROR,
+        )
+
+
+def _apply_with_tty_confirmation(
+    args: argparse.Namespace,
+    harness: HarnessUseCases,
+    root: str,
+    scan: ProjectScanReport,
+    profile: ProjectProfile,
+    mode: str,
+    allow_existing: bool,
+) -> HarnessApplyResult:
+    if not args.dry_run and not args.non_interactive and not args.json_output and sys.stdin.isatty():
+        preview = harness.apply_profile_offline(
+            root, scan, profile, mode, dry_run=True, force=args.force, allow_existing_profile=allow_existing
+        )
+        if not confirm_diff_apply(render_apply_result_text(preview)):
+            raise TacticsError("CANCELLED", "Aborted without modifying files.", ExitCode.INTERRUPTED)
+    return harness.apply_profile_offline(
+        root, scan, profile, mode, dry_run=args.dry_run, force=args.force, allow_existing_profile=allow_existing
+    )
+
+
+def _run_interview_flow(
+    args: argparse.Namespace,
+    harness: HarnessUseCases,
+    working_dir: str,
+    out: TextIO,
+    command_name: str,
+    section: str | None,
+    allow_existing: bool,
+) -> int:
+    _require_interactive(args)
+    root, scan = harness.resolve_target_root(working_dir)
+    existing = harness.load_optional_profile(root) if allow_existing else None
+    if section and existing is None:
+        existing = harness.load_existing_profile(root)
+    draft = harness.load_interview_draft(root) if getattr(args, "resume", False) and not section else None
+    base_profile = existing or create_default_session(scan).build_profile(scan)
+    if draft is not None:
+        session = InterviewSession.from_draft_dict(base_profile, draft)
+    else:
+        session = InterviewSession(base_profile, section_filter=section, include_advanced=getattr(args, "advanced", False))
+    save_cb = None if args.dry_run else (lambda d: harness.save_interview_draft(root, d))
+    profile = run_interactive_interview(session, scan, on_save_draft=save_cb)
+    if profile is None:
+        raise TacticsError("INTERRUPTED", "Interview cancelled.", ExitCode.INTERRUPTED)
+    mode = f"interview:{section}" if section else "interview"
+    res = _apply_with_tty_confirmation(args, harness, root, scan, profile, mode, allow_existing)
+    if not args.dry_run and res.written:
+        harness.clear_interview_draft(root)
+    return _emit(args.json_output, command_name, "ok", apply_result_to_dict(res), render_apply_result_text(res), out)
+
+
+def handle_init(args: argparse.Namespace, harness: HarnessUseCases, working_dir: str, out: TextIO) -> int:
+    """Handle `orch init` across defaults, interview, preset, manual, and TTY menu modes."""
+    chosen = [
+        n for n, on in (("defaults", args.defaults), ("interview", args.interview), ("preset", bool(args.preset)), ("manual", args.manual)) if on
+    ]
+    if len(chosen) > 1:
+        raise ConfigValidationError(f"Specify only one init mode, got: {', '.join(chosen)}.")
+    mode = chosen[0] if chosen else None
+    if mode is None:
+        if args.non_interactive or args.json_output or not sys.stdin.isatty():
+            raise TacticsError(
+                "NON_INTERACTIVE_MODE_REQUIRED",
+                "Non-interactive init requires --defaults or --preset <name>.",
+                ExitCode.INPUT_ERROR,
+                ("Re-run with 'orch init --defaults --offline --non-interactive'.",),
+            )
+        mode = prompt_init_mode()
+    if mode == "defaults":
+        res = harness.init_defaults(working_dir, dry_run=args.dry_run, force=args.force)
+        return _emit(args.json_output, "init", "ok", apply_result_to_dict(res), render_apply_result_text(res), out)
+    if mode == "preset":
+        preset_name = args.preset
+        if not preset_name:
+            _require_interactive(args)
+            preset_name = input("Preset name> ").strip()
+        res = harness.init_preset(working_dir, preset_name, dry_run=args.dry_run, force=args.force)
+        return _emit(args.json_output, "init", "ok", apply_result_to_dict(res), render_apply_result_text(res), out)
+    return _run_interview_flow(args, harness, working_dir, out, "init", section=None, allow_existing=False)
+
+
+def handle_interview(args: argparse.Namespace, harness: HarnessUseCases, working_dir: str, out: TextIO) -> int:
+    """Handle `orch interview [--section <name>] [--resume]`."""
+    return _run_interview_flow(args, harness, working_dir, out, "interview", section=args.section, allow_existing=True)
+
+
+def handle_validate(args: argparse.Namespace, harness: HarnessUseCases, working_dir: str, out: TextIO) -> int:
+    """Handle `orch validate`."""
+    res = harness.validate_project(working_dir)
+    data = validation_result_to_dict(res)
+    if not res.valid:
+        err = ConfigValidationError("; ".join(res.errors))
+        if args.json_output:
+            print(dump_envelope(build_error_envelope("validate", err, data)), file=out)
+        else:
+            print(render_validation_text(res), file=out)
+        return int(ExitCode.INPUT_ERROR)
+    return _emit(args.json_output, "validate", "valid", data, render_validation_text(res), out)
+
+
+def handle_regenerate(args: argparse.Namespace, harness: HarnessUseCases, working_dir: str, out: TextIO) -> int:
+    """Handle `orch regenerate [--offline] [--dry-run] [--force]`."""
+    res = harness.regenerate_offline(working_dir, dry_run=args.dry_run, force=args.force)
+    return _emit(args.json_output, "regenerate", "ok", apply_result_to_dict(res), render_apply_result_text(res), out)
+
+
+def handle_preset(args: argparse.Namespace, harness: HarnessUseCases, working_dir: str, out: TextIO) -> int:
+    """Handle `orch preset save|list|show|export|import` with full --dry-run support."""
+    action = getattr(args, "preset_action", None) or "list"
+    if action == "list":
+        names = harness.preset_list()
+        return _emit(args.json_output, "preset list", "ok", {"presets": list(names)}, render_preset_list_text(names), out)
+    if action == "save":
+        saved, preset = harness.preset_save(working_dir, args.name, force=args.force, dry_run=args.dry_run)
+        text = f"[dry-run] Would save preset '{preset.name}'." if args.dry_run else f"Saved preset '{preset.name}' to {saved}."
+        return _emit(args.json_output, "preset save", "ok", {"path": saved, "name": preset.name, "dry_run": args.dry_run}, text, out)
+    if action == "show":
+        preset = harness.preset_show(args.name)
+        return _emit(args.json_output, "preset show", "ok", preset_to_dict(preset), render_preset_show_text(preset), out)
+    if action == "export":
+        preset, content, written = harness.preset_export(args.name, output_path=args.output, force=args.force, dry_run=args.dry_run)
+        data: dict[str, object] = {"preset": preset_to_dict(preset), "written_path": written, "dry_run": args.dry_run}
+        text = f"[dry-run] Would export '{preset.name}'." if args.dry_run else (f"Exported '{preset.name}' to {written}." if written else content.rstrip("\n"))
+        return _emit(args.json_output, "preset export", "ok", data, text, out)
+    if action == "import":
+        saved, preset = harness.preset_import(args.file, name=args.name, force=args.force, dry_run=args.dry_run)
+        text = f"[dry-run] Would import preset '{preset.name}'." if args.dry_run else f"Imported preset '{preset.name}' to {saved}."
+        return _emit(args.json_output, "preset import", "ok", {"path": saved, "name": preset.name, "dry_run": args.dry_run}, text, out)
+    raise ConfigValidationError(f"Unknown preset action: {action}")

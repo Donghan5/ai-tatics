@@ -18,6 +18,12 @@ class SystemInfoPort(Protocol):
     def get_git_version(self) -> str | None: ...
 
 
+class ClockPort(Protocol):
+    """UTC timestamp provider for deterministic testing."""
+
+    def now_utc_iso(self) -> str: ...
+
+
 class ProjectScannerPort(Protocol):
     """Deterministic read-only repository scanner."""
 
@@ -52,3 +58,39 @@ class ConfigStorePort(Protocol):
     def roster_exists(self) -> bool: ...
 
     def save_roster_toml(self, content: str, overwrite: bool = False) -> str: ...
+
+
+class HarnessStorePort(Protocol):
+    """Persistence port for .tactics/ profile, manifest, and derived artifacts."""
+
+    def read_project_file(self, repo_root: str, rel_path: str) -> str | None: ...
+
+    def load_manifest_raw(self, repo_root: str) -> tuple[dict[str, object] | None, str | None]: ...
+
+    def apply_files_atomically(
+        self, repo_root: str, files: dict[str, str], allowed_paths: frozenset[str]
+    ) -> tuple[str, ...]: ...
+
+
+class PresetStorePort(Protocol):
+    """Persistence port for portable presets in ~/.config/orch/presets/."""
+
+    def list_presets(self) -> tuple[str, ...]: ...
+
+    def load_preset_raw(self, name: str) -> dict[str, object]: ...
+
+    def save_preset_json(self, name: str, content: str, overwrite: bool = False) -> str: ...
+
+    def read_external_json(self, file_path: str) -> dict[str, object]: ...
+
+    def write_external_file(self, file_path: str, content: str, overwrite: bool = False) -> str: ...
+
+
+class DraftStorePort(Protocol):
+    """Persistence port for resumable interview drafts in ~/.local/state/orch/."""
+
+    def load_draft(self, repo_root: str) -> dict[str, object] | None: ...
+
+    def save_draft(self, repo_root: str, draft: dict[str, object]) -> str: ...
+
+    def clear_draft(self, repo_root: str) -> None: ...

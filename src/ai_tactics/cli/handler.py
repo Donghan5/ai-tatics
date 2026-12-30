@@ -6,8 +6,16 @@ import argparse
 import sys
 from typing import TextIO
 
+from ai_tactics.application.harness_use_cases import HarnessUseCases
 from ai_tactics.application.use_cases import FoundationUseCases
 from ai_tactics.cli.envelope import build_error_envelope, build_success_envelope, dump_envelope
+from ai_tactics.cli.harness_handler import (
+    handle_init,
+    handle_interview,
+    handle_preset,
+    handle_regenerate,
+    handle_validate,
+)
 from ai_tactics.cli.parser import build_parser
 from ai_tactics.cli.renderer import (
     doctor_to_dict,
@@ -99,6 +107,7 @@ def _handle_doctor(
 def _dispatch(
     args: argparse.Namespace,
     use_cases: FoundationUseCases,
+    harness: HarnessUseCases | None,
     working_dir: str,
     out: TextIO,
 ) -> int:
@@ -111,6 +120,17 @@ def _dispatch(
         return _handle_config(args, use_cases, working_dir, out)
     if args.command == "roster":
         return _handle_roster(args, use_cases, out)
+    if harness is not None:
+        m2_map = {
+            "init": handle_init,
+            "interview": handle_interview,
+            "validate": handle_validate,
+            "regenerate": handle_regenerate,
+            "preset": handle_preset,
+        }
+        handler = m2_map.get(args.command)
+        if handler is not None:
+            return handler(args, harness, working_dir, out)
     raise TacticsError("NO_COMMAND", "No command provided. Run 'orch --help' for usage.", ExitCode.INPUT_ERROR)
 
 
@@ -119,6 +139,8 @@ def _emit_error(want_json: bool, cmd_name: str, exc: TacticsError, stdout: TextI
         print(dump_envelope(build_error_envelope(cmd_name, exc)), file=stdout)
     else:
         print(f"Error [{exc.code}]: {exc.message}", file=stderr)
+        for hint in exc.next_actions:
+            print(f"  Hint: {hint}", file=stderr)
     return int(exc.exit_code)
 
 
@@ -128,6 +150,7 @@ def execute_cli(
     working_dir: str | None,
     out: TextIO | None = None,
     err_out: TextIO | None = None,
+    harness: HarnessUseCases | None = None,
 ) -> int:
     """Parse arguments, run the requested use case, and return an ExitCode int."""
     stdout = out if out is not None else sys.stdout
@@ -146,7 +169,7 @@ def execute_cli(
         args = parser.parse_args(argv)
         if getattr(args, "show_version", False):
             return _emit(args.json_output, "version", "ok", {"version": APP_VERSION}, f"orch {APP_VERSION}", stdout)
-        return _dispatch(args, use_cases, working_dir, stdout)
+        return _dispatch(args, use_cases, harness, working_dir, stdout)
     except TacticsError as exc:
         return _emit_error(want_json, cmd_name, exc, stdout, stderr)
     except KeyboardInterrupt:

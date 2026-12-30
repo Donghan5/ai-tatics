@@ -2,7 +2,7 @@
 
 **Specification Version:** v0.5  
 **Date:** 2026-12-30  
-**Status:** Milestone 1 Foundation implemented; Milestones 2–5 specification only  
+**Status:** Milestones 1–2 implemented (Foundation & Offline Harness Builder); Milestones 3–5 specification only  
 **CLI Name:** `orch` (provisional) · **Runtime:** Python 3.11+ (Standard Library First) · **Primary Targets:** Linux & WSL2 (macOS where practical)
 
 > *"Your agents. Your rules. Your tactics."*
