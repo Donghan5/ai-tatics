@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from ai_tactics.application.observability_use_cases import ObservabilityUseCases
 from ai_tactics.application.orchestration_ports import (
     AgentRunnerPort,
     CheckRunnerPort,
@@ -51,6 +52,7 @@ class OrchestrationUseCases:
         run_store: RunStorePort,
         clock: ClockPort,
         id_gen: IdGeneratorPort,
+        observability: ObservabilityUseCases | None = None,
     ) -> None:
         self._scanner = scanner
         self._config_store = config_store
@@ -60,6 +62,15 @@ class OrchestrationUseCases:
         self._run_store = run_store
         self._clock = clock
         self._id_gen = id_gen
+        self._observability = observability
+
+    def _record_terminal_history(self, state: RunState) -> None:
+        if self._observability is not None:
+            try:
+                self._observability.record_run_completion(state)
+            except (TacticsError, OSError):
+                # History persistence is best-effort and must never fail an already-committed approval.
+                return
 
     def _resolve_repo_configs(
         self, working_dir: str
@@ -105,13 +116,15 @@ class OrchestrationUseCases:
                 state,
                 status=RunStatus.PAUSED,
                 pause_reason=f"Quota group '{assignment.quota}' exhausted ({used}/{limit}).",
+                quota_exhaustion_events=state.quota_exhaustion_events + 1,
                 updated_at=self._clock.now_utc_iso(),
             )
             self._run_store.save_run_state_atomically(paused)
             raise TacticsError("PROVIDER_QUOTA_EXHAUSTED", paused.pause_reason or "Quota exhausted.", ExitCode.PAUSED)
         new_usage = dict(state.quota_usage)
         new_usage[assignment.quota] = used + 1
-        updated = replace(state, quota_usage=new_usage, updated_at=self._clock.now_utc_iso())
+        invoked = tuple(sorted(set(state.invoked_providers) | {assignment.tool}))
+        updated = replace(state, quota_usage=new_usage, invoked_providers=invoked, updated_at=self._clock.now_utc_iso())
         self._run_store.save_run_state_atomically(updated)
         return updated
 
@@ -174,8 +187,10 @@ class OrchestrationUseCases:
         with self._workspace.export_clean_copy(state.repo_root, snap_tree, read_only=False) as check_dir:
             checks = self._check_runner.run_checks(check_dir, orch.setup_commands, orch.check_commands, float(orch.checks_timeout_seconds))
         passed = bool(checks) and all(c.passed for c in checks)
+        fcp = passed if state.first_check_passed is None else state.first_check_passed
         state = replace(
             state, checks=checks, verified_tree=snap_tree if passed else None,
+            first_check_passed=fcp,
             phase="reviewing" if passed else "validating", updated_at=self._clock.now_utc_iso(),
         )
         self._run_store.save_run_state_atomically(state)
@@ -267,7 +282,8 @@ class OrchestrationUseCases:
                 continue
             state, result = self._invoke_single_reviewer(state, slot.slot_id, slot.focus, diff_text, orch, roster, prov_cfg)
             reviews[slot.slot_id] = result
-            state = replace(state, reviews=dict(reviews), updated_at=self._clock.now_utc_iso())
+            accumulated = state.recorded_findings + (result.findings if result.valid else ())
+            state = replace(state, reviews=dict(reviews), recorded_findings=accumulated, updated_at=self._clock.now_utc_iso())
             self._run_store.save_run_state_atomically(state)
         all_valid = all(
             (r := reviews.get(s.slot_id)) is not None and r.valid and r.verified_isolation
@@ -288,6 +304,7 @@ class OrchestrationUseCases:
         if state.fix_cycles_used >= orch.max_fix_cycles:
             failed = replace(state, status=RunStatus.FAILED, pause_reason="Checks failed and fix budget exhausted.", updated_at=self._clock.now_utc_iso())
             self._run_store.save_run_state_atomically(failed)
+            self._record_terminal_history(failed)
             return failed, "", "", True
         next_role = "debugger" if escalate else "implementer"
         next_state = replace(
@@ -343,6 +360,8 @@ class OrchestrationUseCases:
         run_id = self._id_gen.new_run_id()
         base_commit = self._workspace.get_head_commit(repo_root)
         branch_name = f"orch/{run_id}"
+        n_slots = len(orch.review_slots)
+        formation = "double_center_back" if n_slots == 2 else ("single_reviewer" if n_slots == 1 else ("checks_only" if n_slots == 0 else f"multi_reviewer_{n_slots}"))
         with self._run_store.acquire_run_lock(repo_root, run_id):
             wt_path = self._workspace.create_worktree(repo_root, run_id, base_commit, branch_name)
             now = self._clock.now_utc_iso()
@@ -350,6 +369,7 @@ class OrchestrationUseCases:
                 RUN_STATE_SCHEMA_VERSION, run_id, repo_root, base_commit, branch_name, wt_path,
                 task.strip(), RunStatus.RUNNING, "planning", 0, 0, 0, 1,
                 None, None, None, None, None, assignments, div_warnings, {}, None, (), {}, None, 0, {}, None, None, now, now,
+                configured_formation=formation,
             )
             self._run_store.save_run_state_atomically(state)
             state = self._run_planner(state, orch, roster, prov_cfg)
@@ -423,14 +443,18 @@ class OrchestrationUseCases:
 
     def _reconcile_pending_commit(self, state: RunState, cur_ref: str | None) -> RunState | None:
         if cur_ref and state.commit_sha and cur_ref == state.commit_sha:
+            was_committed = state.status == RunStatus.COMMITTED
             committed = replace(state, status=RunStatus.COMMITTED, phase="committed", pending_commit_sha=None, updated_at=self._clock.now_utc_iso())
             self._run_store.save_run_state_atomically(committed)
+            if not was_committed:
+                self._record_terminal_history(committed)
             return committed
         if cur_ref and state.pending_commit_sha and cur_ref == state.pending_commit_sha:
             info = self._workspace.get_commit_parent_and_tree(state.repo_root, cur_ref)
             if info == (state.base_commit, state.verified_tree):
                 committed = replace(state, status=RunStatus.COMMITTED, phase="committed", commit_sha=cur_ref, pending_commit_sha=None, updated_at=self._clock.now_utc_iso())
                 self._run_store.save_run_state_atomically(committed)
+                self._record_terminal_history(committed)
                 return committed
         return None
 
@@ -462,6 +486,7 @@ class OrchestrationUseCases:
                 pending_commit_sha=None, pause_reason=None, updated_at=self._clock.now_utc_iso(),
             )
             self._run_store.save_run_state_atomically(committed)
+            self._record_terminal_history(committed)
             return committed
 
     def reject_run(self, working_dir: str, run_id: str, message: str) -> RunState:
@@ -473,6 +498,7 @@ class OrchestrationUseCases:
                 raise ConfigValidationError(f"Run '{run_id}' is already in terminal status '{state.status.value}'.")
             rejected = replace(state, status=RunStatus.REJECTED, phase="rejected", rejection_reason=message.strip(), updated_at=self._clock.now_utc_iso())
             self._run_store.save_run_state_atomically(rejected)
+            self._record_terminal_history(rejected)
             return rejected
 
     def clean_run(self, working_dir: str, run_id: str, force: bool = False) -> RunState:

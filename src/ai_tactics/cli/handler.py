@@ -8,6 +8,7 @@ from typing import TextIO
 
 from ai_tactics.application.harness_use_cases import HarnessUseCases
 from ai_tactics.application.integration_use_cases import IntegrationUseCases
+from ai_tactics.application.observability_use_cases import ObservabilityUseCases
 from ai_tactics.application.orchestration_use_cases import OrchestrationUseCases
 from ai_tactics.application.use_cases import FoundationUseCases
 from ai_tactics.cli.envelope import build_error_envelope, build_success_envelope, dump_envelope
@@ -19,6 +20,7 @@ from ai_tactics.cli.harness_handler import (
     handle_regenerate,
     handle_validate,
 )
+from ai_tactics.cli.observability_handler import handle_observability
 from ai_tactics.cli.orchestration_handler import handle_orchestration
 from ai_tactics.cli.parser import build_parser
 from ai_tactics.cli.renderer import (
@@ -109,6 +111,7 @@ def _handle_doctor(
 
 
 ORCHESTRATION_COMMANDS = frozenset({"run", "status", "show", "resume", "review", "approve", "reject", "clean"})
+OBSERVABILITY_COMMANDS = frozenset({"history", "report"})
 
 
 def _dispatch(
@@ -117,6 +120,7 @@ def _dispatch(
     harness: HarnessUseCases | None,
     integration: IntegrationUseCases | None,
     orchestration: OrchestrationUseCases | None,
+    observability: ObservabilityUseCases | None,
     working_dir: str,
     out: TextIO,
 ) -> int:
@@ -133,6 +137,8 @@ def _dispatch(
         return handle_integrate(args, integration, working_dir, out)
     if args.command in ORCHESTRATION_COMMANDS and orchestration is not None:
         return handle_orchestration(args, orchestration, working_dir, out)
+    if args.command in OBSERVABILITY_COMMANDS and observability is not None:
+        return handle_observability(args, observability, working_dir, out)
     if harness is not None:
         m2_map = {
             "init": handle_init,
@@ -163,11 +169,19 @@ RECURSION_BLOCKED_COMMANDS = frozenset({
 })
 
 
-def _check_recursion_guard(command: str | None, is_worker_session: bool) -> None:
-    if is_worker_session and command in RECURSION_BLOCKED_COMMANDS:
+def _check_recursion_guard(args: argparse.Namespace, is_worker_session: bool) -> None:
+    if not is_worker_session:
+        return
+    if args.command in RECURSION_BLOCKED_COMMANDS:
         raise TacticsError(
             "RECURSIVE_INVOCATION",
-            f"Refusing recursive invocation of 'orch {command}' inside a worker session.",
+            f"Refusing recursive invocation of 'orch {args.command}' inside a worker session.",
+            ExitCode.INPUT_ERROR,
+        )
+    if args.command == "history" and getattr(args, "history_action", None) == "judge":
+        raise TacticsError(
+            "RECURSIVE_INVOCATION",
+            "Refusing human-only 'orch history judge' inside a worker session.",
             ExitCode.INPUT_ERROR,
         )
 
@@ -181,6 +195,7 @@ def execute_cli(
     harness: HarnessUseCases | None = None,
     integration: IntegrationUseCases | None = None,
     orchestration: OrchestrationUseCases | None = None,
+    observability: ObservabilityUseCases | None = None,
     is_worker_session: bool = False,
 ) -> int:
     """Parse arguments, run the requested use case, and return an ExitCode int."""
@@ -198,8 +213,8 @@ def execute_cli(
         args = parser.parse_args(argv)
         if getattr(args, "show_version", False):
             return _emit(args.json_output, "version", "ok", {"version": APP_VERSION}, f"orch {APP_VERSION}", stdout)
-        _check_recursion_guard(args.command, is_worker_session)
-        return _dispatch(args, use_cases, harness, integration, orchestration, working_dir, stdout)
+        _check_recursion_guard(args, is_worker_session)
+        return _dispatch(args, use_cases, harness, integration, orchestration, observability, working_dir, stdout)
     except TacticsError as exc:
         return _emit_error(want_json, cmd_name, exc, stdout, stderr)
     except KeyboardInterrupt:

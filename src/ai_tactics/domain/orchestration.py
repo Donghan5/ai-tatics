@@ -145,6 +145,11 @@ class RunState:
     rejection_reason: str | None
     created_at: str
     updated_at: str
+    configured_formation: str = "double_center_back"
+    invoked_providers: tuple[str, ...] = ()
+    first_check_passed: bool | None = None
+    quota_exhaustion_events: int = 0
+    recorded_findings: tuple[ReviewFinding, ...] = ()
 
 
 def parse_plan_json(raw_text: str) -> PlanArtifact:
@@ -272,41 +277,48 @@ def _deserialize_plan_and_checks(raw: dict[str, object]) -> tuple[PlanArtifact |
     return plan, checks
 
 
+def _deserialize_obs_fields(raw: dict[str, object]) -> dict[str, object]:
+    raw_fcp = raw.get("first_check_passed")
+    raw_findings = raw.get("recorded_findings", [])
+    findings = tuple(
+        ReviewFinding(**f) for f in raw_findings if isinstance(f, dict)  # type: ignore[union-attr]
+    ) if isinstance(raw_findings, list) else ()
+    raw_inv = raw.get("invoked_providers", [])
+    return {
+        "configured_formation": str(raw.get("configured_formation", "double_center_back")),
+        "invoked_providers": tuple(str(p) for p in raw_inv) if isinstance(raw_inv, list) else (),
+        "first_check_passed": raw_fcp if isinstance(raw_fcp, bool) else None,
+        "quota_exhaustion_events": int(raw.get("quota_exhaustion_events", 0)),  # type: ignore[arg-type]
+        "recorded_findings": findings,
+    }
+
+
 def deserialize_run_state(raw: dict[str, object]) -> RunState:
     """Reconstruct RunState from persisted run.json dictionary."""
     assignments = {k: RoleAssignment(**v) for k, v in raw.get("assignments", {}).items()}  # type: ignore[union-attr]
     plan, checks = _deserialize_plan_and_checks(raw)
     reviews = {k: _deserialize_review(v) for k, v in raw.get("reviews", {}).items()}  # type: ignore[union-attr]
+    obs = _deserialize_obs_fields(raw)
     return RunState(
         schema_version=int(raw["schema_version"]),  # type: ignore[arg-type]
-        run_id=str(raw["run_id"]),
-        repo_root=str(raw["repo_root"]),
-        base_commit=str(raw["base_commit"]),
-        branch_name=str(raw["branch_name"]),
-        worktree_path=str(raw["worktree_path"]),
-        task=str(raw["task"]),
-        status=RunStatus(str(raw["status"])),
-        phase=str(raw["phase"]),
-        attempt=int(raw["attempt"]),  # type: ignore[arg-type]
-        fix_cycles_used=int(raw["fix_cycles_used"]),  # type: ignore[arg-type]
-        debugger_calls_used=int(raw["debugger_calls_used"]),  # type: ignore[arg-type]
+        run_id=str(raw["run_id"]), repo_root=str(raw["repo_root"]), base_commit=str(raw["base_commit"]),
+        branch_name=str(raw["branch_name"]), worktree_path=str(raw["worktree_path"]), task=str(raw["task"]),
+        status=RunStatus(str(raw["status"])), phase=str(raw["phase"]), attempt=int(raw["attempt"]),  # type: ignore[arg-type]
+        fix_cycles_used=int(raw["fix_cycles_used"]), debugger_calls_used=int(raw["debugger_calls_used"]),  # type: ignore[arg-type]
         input_version=int(raw["input_version"]),  # type: ignore[arg-type]
         candidate_tree=raw.get("candidate_tree") if isinstance(raw.get("candidate_tree"), str) else None,
         verified_tree=raw.get("verified_tree") if isinstance(raw.get("verified_tree"), str) else None,
         reviewed_tree=raw.get("reviewed_tree") if isinstance(raw.get("reviewed_tree"), str) else None,
         commit_sha=raw.get("commit_sha") if isinstance(raw.get("commit_sha"), str) else None,
         pending_commit_sha=raw.get("pending_commit_sha") if isinstance(raw.get("pending_commit_sha"), str) else None,
-        assignments=assignments,
-        diversity_warnings=tuple(raw.get("diversity_warnings", [])),  # type: ignore[arg-type]
+        assignments=assignments, diversity_warnings=tuple(raw.get("diversity_warnings", [])),  # type: ignore[arg-type]
         quota_usage={str(k): int(v) for k, v in raw.get("quota_usage", {}).items()},  # type: ignore[union-attr]
-        plan=plan,
-        checks=checks,
-        reviews=reviews,
+        plan=plan, checks=checks, reviews=reviews,
         last_failure_key=raw.get("last_failure_key") if isinstance(raw.get("last_failure_key"), str) else None,
         consecutive_failures=int(raw.get("consecutive_failures", 0)),  # type: ignore[arg-type]
         accepted_findings={str(k): str(v) for k, v in raw.get("accepted_findings", {}).items()},  # type: ignore[union-attr]
         pause_reason=raw.get("pause_reason") if isinstance(raw.get("pause_reason"), str) else None,
         rejection_reason=raw.get("rejection_reason") if isinstance(raw.get("rejection_reason"), str) else None,
-        created_at=str(raw["created_at"]),
-        updated_at=str(raw["updated_at"]),
+        created_at=str(raw["created_at"]), updated_at=str(raw["updated_at"]),
+        **obs,  # type: ignore[arg-type]
     )
