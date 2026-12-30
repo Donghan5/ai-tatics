@@ -8,9 +8,15 @@ from ai_tactics.application.ports import (
     ClockPort,
     ConfigStorePort,
     DraftStorePort,
+    HarnessProviderPort,
     HarnessStorePort,
     PresetStorePort,
     ProjectScannerPort,
+)
+from ai_tactics.domain.ai_harness import (
+    build_harness_request_envelope,
+    merge_ai_with_mandatory_policies,
+    parse_ai_harness_response,
 )
 from ai_tactics.domain.effective_config import resolve_effective_config
 from ai_tactics.domain.errors import ConfigValidationError, ExitCode, TacticsError
@@ -93,6 +99,7 @@ class HarnessUseCases:
         preset_store: PresetStorePort,
         draft_store: DraftStorePort,
         clock: ClockPort,
+        ai_provider: HarnessProviderPort | None = None,
     ) -> None:
         self._scanner = scanner
         self._config_store = config_store
@@ -100,6 +107,7 @@ class HarnessUseCases:
         self._preset_store = preset_store
         self._draft_store = draft_store
         self._clock = clock
+        self._ai_provider = ai_provider
 
     def resolve_target_root(self, working_dir: str) -> tuple[str, ProjectScanReport]:
         """Scan directory and return target root (Git root if in repo, else working_dir)."""
@@ -171,13 +179,14 @@ class HarnessUseCases:
         profile_json: str,
         planned: tuple[PlannedArtifact, ...],
         existing_manifest: HarnessManifest | None,
+        generation_mode: str = "offline",
     ) -> HarnessManifest:
         return HarnessManifest(
             schema_version=MANIFEST_SCHEMA_VERSION,
             generator_version=APP_VERSION,
             profile_schema_version=PROFILE_SCHEMA_VERSION,
             profile_sha256=compute_sha256(profile_json),
-            generation_mode="offline",
+            generation_mode=generation_mode,
             generated_at=self._clock.now_utc_iso(),
             artifacts=tuple(ArtifactRecord(item.path, compute_sha256(item.content)) for item in planned),
             managed_sections=existing_manifest.managed_sections if existing_manifest else (),
@@ -192,6 +201,48 @@ class HarnessUseCases:
             raise ConfigValidationError("; ".join(eff.errors))
         return orch_cfg
 
+    def _resolve_approved_provider(self, provider_name: str) -> tuple[str, tuple[str, ...]]:
+        if self._ai_provider is None:
+            raise ConfigValidationError("No AI harness provider adapter is configured.")
+        prov_cfg, prov_err = self._config_store.load_providers_config()
+        if prov_err:
+            raise ConfigValidationError(prov_err)
+        if prov_cfg is None or provider_name not in prov_cfg.providers:
+            raise ConfigValidationError(
+                f"Provider '{provider_name}' is not declared in ~/.config/orch/providers.toml."
+            )
+        entry = prov_cfg.providers[provider_name]
+        if not entry.enabled:
+            raise ConfigValidationError(
+                f"Provider '{provider_name}' is disabled in providers.toml; enable it explicitly first."
+            )
+        return entry.executable, ()
+
+    def _finalize_apply(
+        self,
+        repo_root: str,
+        profile: ProjectProfile,
+        planned: tuple[PlannedArtifact, ...],
+        manifest: HarnessManifest | None,
+        mode: str,
+        generation_mode: str,
+        dry_run: bool,
+        force: bool,
+        allow_existing_profile: bool,
+    ) -> HarnessApplyResult:
+        existing = self._read_existing_files(repo_root, planned)
+        conflicts = self._detect_conflicts(manifest, planned, existing)
+        profile_json = serialize_profile_json(profile)
+        all_planned = (PlannedArtifact(".tactics/profile.json", profile_json), *planned)
+        diffs = compute_file_diffs(all_planned, existing)
+        if not dry_run:
+            self._check_apply_conflicts(existing, conflicts, force, allow_existing_profile)
+            files_to_write: dict[str, str | None] = {item.path: item.content for item in all_planned}
+            manifest_obj = self._build_manifest(profile_json, planned, manifest, generation_mode)
+            files_to_write[".tactics/manifest.json"] = serialize_manifest_json(manifest_obj)
+            self._harness_store.apply_files_atomically(repo_root, files_to_write, TACTICS_WRITE_ALLOWLIST)
+        return HarnessApplyResult(repo_root, mode, not dry_run, dry_run, diffs, conflicts, profile)
+
     def apply_profile_offline(
         self,
         repo_root: str,
@@ -202,36 +253,67 @@ class HarnessUseCases:
         force: bool = False,
         allow_existing_profile: bool = False,
     ) -> HarnessApplyResult:
-        """Validate effective config, check manifest & conflicts, preview diffs, and apply atomically."""
+        """Validate effective config, check manifest & conflicts, preview diffs, and apply offline."""
         orch_cfg = self._load_validated_orch(repo_root, scan, profile)
         manifest, man_err = self._load_manifest_safe(repo_root)
         if man_err and not force:
             raise ConfigValidationError(f"Invalid .tactics/manifest.json: {man_err}")
         planned = render_offline_harness(profile, scan, orch_cfg)
-        existing = self._read_existing_files(repo_root, planned)
-        conflicts = self._detect_conflicts(manifest, planned, existing)
-        profile_json = serialize_profile_json(profile)
-        all_planned = (PlannedArtifact(".tactics/profile.json", profile_json), *planned)
-        diffs = compute_file_diffs(all_planned, existing)
-        if not dry_run:
-            self._check_apply_conflicts(existing, conflicts, force, allow_existing_profile)
-            files_to_write = {item.path: item.content for item in all_planned}
-            manifest_obj = self._build_manifest(profile_json, planned, manifest)
-            files_to_write[".tactics/manifest.json"] = serialize_manifest_json(manifest_obj)
-            self._harness_store.apply_files_atomically(repo_root, files_to_write, TACTICS_WRITE_ALLOWLIST)
-        return HarnessApplyResult(repo_root, mode, not dry_run, dry_run, diffs, conflicts, profile)
+        return self._finalize_apply(
+            repo_root, profile, planned, manifest, mode, "offline", dry_run, force, allow_existing_profile
+        )
 
-    def init_defaults(self, working_dir: str, dry_run: bool = False, force: bool = False) -> HarnessApplyResult:
+    def apply_profile_ai(
+        self,
+        repo_root: str,
+        scan: ProjectScanReport,
+        profile: ProjectProfile,
+        provider_name: str,
+        mode: str,
+        dry_run: bool = False,
+        force: bool = False,
+        allow_existing_profile: bool = False,
+    ) -> HarnessApplyResult:
+        """Pre-check conflicts, invoke approved AI CLI, validate output, and merge policy blocks."""
+        orch_cfg = self._load_validated_orch(repo_root, scan, profile)
+        manifest, man_err = self._load_manifest_safe(repo_root)
+        if man_err and not force:
+            raise ConfigValidationError(f"Invalid .tactics/manifest.json: {man_err}")
+        offline_planned = render_offline_harness(profile, scan, orch_cfg)
+        existing = self._read_existing_files(repo_root, offline_planned)
+        pre_conflicts = self._detect_conflicts(manifest, offline_planned, existing)
+        if not dry_run:
+            self._check_apply_conflicts(existing, pre_conflicts, force, allow_existing_profile)
+        executable, extra_args = self._resolve_approved_provider(provider_name)
+        if self._ai_provider is None:
+            raise ConfigValidationError("No AI harness provider adapter is configured.")
+        request = build_harness_request_envelope(profile, scan)
+        raw_response = self._ai_provider.generate_harness(provider_name, executable, request, repo_root, extra_args)
+        ai_artifacts = parse_ai_harness_response(raw_response, profile=profile)
+        merged = merge_ai_with_mandatory_policies(profile, scan, orch_cfg, ai_artifacts)
+        return self._finalize_apply(
+            repo_root, profile, merged, manifest, mode, "ai", dry_run, force, allow_existing_profile
+        )
+
+    def init_defaults(
+        self, working_dir: str, dry_run: bool = False, force: bool = False, provider: str | None = None
+    ) -> HarnessApplyResult:
         root, scan = self.resolve_target_root(working_dir)
-        return self.apply_profile_offline(root, scan, build_default_profile(scan), "defaults", dry_run, force)
+        profile = build_default_profile(scan)
+        if provider:
+            return self.apply_profile_ai(root, scan, profile, provider, f"defaults:ai:{provider}", dry_run, force)
+        return self.apply_profile_offline(root, scan, profile, "defaults", dry_run, force)
 
     def init_preset(
-        self, working_dir: str, preset_name: str, dry_run: bool = False, force: bool = False
+        self, working_dir: str, preset_name: str, dry_run: bool = False, force: bool = False, provider: str | None = None
     ) -> HarnessApplyResult:
         clean_name = validate_preset_name(preset_name)
         preset = parse_preset(self._preset_store.load_preset_raw(clean_name), expected_name=clean_name)
         root, scan = self.resolve_target_root(working_dir)
-        return self.apply_profile_offline(root, scan, apply_preset_to_scan(preset, scan), f"preset:{clean_name}", dry_run, force)
+        profile = apply_preset_to_scan(preset, scan)
+        if provider:
+            return self.apply_profile_ai(root, scan, profile, provider, f"preset:{clean_name}:ai:{provider}", dry_run, force)
+        return self.apply_profile_offline(root, scan, profile, f"preset:{clean_name}", dry_run, force)
 
     def load_existing_profile(self, repo_root: str) -> ProjectProfile:
         raw, err = self._config_store.load_project_profile_raw(repo_root)
@@ -247,9 +329,25 @@ class HarnessUseCases:
             raise ConfigValidationError(err)
         return parse_profile(raw) if raw is not None else None
 
-    def regenerate_offline(self, working_dir: str, dry_run: bool = False, force: bool = False) -> HarnessApplyResult:
+    def regenerate_offline(
+        self,
+        working_dir: str,
+        dry_run: bool = False,
+        force: bool = False,
+        provider: str | None = None,
+        explicit_offline: bool = False,
+    ) -> HarnessApplyResult:
         root, scan = self.resolve_target_root(working_dir)
         profile = self.load_existing_profile(root)
+        if provider:
+            return self.apply_profile_ai(
+                root, scan, profile, provider, f"regenerate:ai:{provider}", dry_run, force, allow_existing_profile=True
+            )
+        manifest, _ = self._load_manifest_safe(root)
+        if manifest is not None and manifest.generation_mode == "ai" and not explicit_offline:
+            raise ConfigValidationError(
+                "Current harness was generated with AI. Specify '--provider <name>' or '--offline' explicitly."
+            )
         return self.apply_profile_offline(root, scan, profile, "regenerate", dry_run, force, allow_existing_profile=True)
 
     def _validate_manifest_integrity(

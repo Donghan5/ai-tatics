@@ -1,10 +1,12 @@
-"""Safe subprocess execution with allowlisted environment and process-group cleanup."""
+"""Safe subprocess execution with allowlisted env, bounded streaming reads, and group cleanup."""
 
 from __future__ import annotations
 
 import os
+import selectors
 import signal
 import subprocess
+import time
 from dataclasses import dataclass
 
 ENV_ALLOWLIST: tuple[str, ...] = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR", "USER")
@@ -18,6 +20,7 @@ class SubprocessResult:
     stdout: str
     stderr: str
     timed_out: bool = False
+    overflow: bool = False
     error: str | None = None
 
 
@@ -30,22 +33,75 @@ def build_safe_env(extra_env: dict[str, str] | None = None) -> dict[str, str]:
 
 
 def _terminate_process_group(proc: subprocess.Popen[bytes]) -> None:
+    for sig, wait_s in ((signal.SIGTERM, 0.5), (signal.SIGKILL, 1.0)):
+        try:
+            os.killpg(proc.pid, sig)
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=wait_s)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def _close_streams(proc: subprocess.Popen[bytes]) -> None:
+    for stream in (proc.stdout, proc.stderr):
+        if stream is not None:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+
+def _read_bounded_streams(
+    proc: subprocess.Popen[bytes], timeout_seconds: float, max_output_bytes: int
+) -> tuple[bytes, bytes, bool, bool]:
+    """Incrementally read stdout/stderr up to max_output_bytes with hard deadline."""
+    deadline = time.monotonic() + timeout_seconds
+    sel = selectors.DefaultSelector()
+    buffers: dict[int, bytearray] = {}
+    for stream, tag in ((proc.stdout, "out"), (proc.stderr, "err")):
+        if stream is not None:
+            sel.register(stream, selectors.EVENT_READ, tag)
+            buffers[stream.fileno()] = bytearray()
+    out_fd = proc.stdout.fileno() if proc.stdout is not None else -1
+    err_fd = proc.stderr.fileno() if proc.stderr is not None else -1
     try:
-        os.killpg(proc.pid, signal.SIGTERM)
-    except OSError:
-        pass
-    try:
-        proc.wait(timeout=0.5)
+        while sel.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return bytes(buffers.get(out_fd, b"")), bytes(buffers.get(err_fd, b"")), True, False
+            for key, _ in sel.select(timeout=min(remaining, 0.2)):
+                chunk = os.read(key.fd, 8192)
+                if not chunk:
+                    sel.unregister(key.fileobj)
+                    continue
+                buf = buffers[key.fd]
+                buf.extend(chunk)
+                if len(buf) > max_output_bytes:
+                    return bytes(buffers.get(out_fd, b"")), bytes(buffers.get(err_fd, b"")), False, True
+        proc.wait(timeout=max(0.1, deadline - time.monotonic()))
+        return bytes(buffers.get(out_fd, b"")), bytes(buffers.get(err_fd, b"")), False, False
     except subprocess.TimeoutExpired:
-        pass
+        return bytes(buffers.get(out_fd, b"")), bytes(buffers.get(err_fd, b"")), True, False
+    finally:
+        sel.close()
+        _close_streams(proc)
+
+
+def _write_stdin_if_needed(proc: subprocess.Popen[bytes], stdin_text: str | None) -> None:
+    if stdin_text is None or proc.stdin is None:
+        return
     try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except OSError:
+        proc.stdin.write(stdin_text.encode("utf-8"))
+        proc.stdin.flush()
+    except BrokenPipeError:
         pass
-    try:
-        proc.wait(timeout=1.0)
-    except subprocess.TimeoutExpired:
-        pass
+    finally:
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
 
 
 def run_safe_command(
@@ -53,27 +109,37 @@ def run_safe_command(
     timeout_seconds: float = 5.0,
     max_output_bytes: int = 65536,
     extra_env: dict[str, str] | None = None,
+    stdin_text: str | None = None,
+    cwd: str | None = None,
 ) -> SubprocessResult:
-    """Run a command with shell=False, allowlisted env, closed stdin, and process-group cleanup."""
+    """Run a command with shell=False, allowlisted env, bounded reads, and group cleanup."""
+    stdin_mode = subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL
     try:
         proc = subprocess.Popen(
             args,
-            stdin=subprocess.DEVNULL,
+            stdin=stdin_mode,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env=build_safe_env(extra_env),
+            cwd=cwd,
             start_new_session=True,
         )
     except OSError as exc:
         return SubprocessResult(returncode=None, stdout="", stderr="", error=str(exc))
     try:
-        out_bytes, err_bytes = proc.communicate(timeout=timeout_seconds)
-    except subprocess.TimeoutExpired:
-        _terminate_process_group(proc)
-        return SubprocessResult(returncode=None, stdout="", stderr="", timed_out=True, error="timed out")
+        _write_stdin_if_needed(proc, stdin_text)
+        out_b, err_b, timed_out, overflow = _read_bounded_streams(proc, timeout_seconds, max_output_bytes)
     except BaseException:
         _terminate_process_group(proc)
         raise
-    stdout = out_bytes[:max_output_bytes].decode("utf-8", errors="replace")
-    stderr = err_bytes[:max_output_bytes].decode("utf-8", errors="replace")
-    return SubprocessResult(returncode=proc.returncode, stdout=stdout, stderr=stderr)
+    if timed_out:
+        _terminate_process_group(proc)
+        return SubprocessResult(None, "", "", timed_out=True, error="timed out")
+    if overflow:
+        _terminate_process_group(proc)
+        return SubprocessResult(None, "", "", overflow=True, error=f"output exceeded {max_output_bytes} bytes")
+    return SubprocessResult(
+        proc.returncode,
+        out_b.decode("utf-8", errors="replace"),
+        err_b.decode("utf-8", errors="replace"),
+    )

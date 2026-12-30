@@ -69,6 +69,7 @@ def _add_m2_subparsers(sub: argparse._SubParsersAction[OrchArgumentParser]) -> N
     init_p.add_argument("--preset", default=None, help="Apply a saved personal preset.")
     init_p.add_argument("--manual", action="store_true", help="Configure settings manually.")
     init_p.add_argument("--offline", action="store_true", help="Use deterministic offline templates.")
+    init_p.add_argument("--provider", default=None, help="Approved AI provider name from providers.toml.")
     init_p.add_argument("--resume", action="store_true", help="Resume saved interview draft.")
     init_p.add_argument("--advanced", action="store_true", help="Include advanced interview questions.")
     init_p.add_argument("--force", action="store_true", help="Overwrite existing profile or manual edits.")
@@ -85,8 +86,15 @@ def _add_m2_subparsers(sub: argparse._SubParsersAction[OrchArgumentParser]) -> N
 
     reg_p = sub.add_parser("regenerate", help="Regenerate derived harness artifacts from profile.json.")
     reg_p.add_argument("--offline", action="store_true", help="Regenerate using offline templates.")
+    reg_p.add_argument("--provider", default=None, help="Approved AI provider name from providers.toml.")
     reg_p.add_argument("--force", action="store_true", help="Overwrite manually edited artifacts.")
     _add_common_flags(reg_p, suppress_defaults=True)
+
+    intg_p = sub.add_parser("integrate", help="Opt-in managed section or SKILL.md integration.")
+    intg_p.add_argument("providers", nargs="*", help="Target(s): claude, codex, gemini, skill.")
+    intg_p.add_argument("--remove", action="store_true", help="Remove only AI Tactics-owned sections.")
+    intg_p.add_argument("--force", action="store_true", help="Overwrite or remove modified managed sections.")
+    _add_common_flags(intg_p, suppress_defaults=True)
     _add_preset_subparsers(sub)
 
 
