@@ -101,7 +101,10 @@ class TomlConfigStoreAdapter:
     def load_project_profile_raw(
         self, repo_root: str
     ) -> tuple[dict[str, object] | None, str | None]:
-        path = Path(repo_root) / ".tactics" / "profile.json"
+        tactics_dir = Path(repo_root) / ".tactics"
+        if tactics_dir.is_symlink():
+            return None, f"Refusing to traverse symlink directory: {tactics_dir}"
+        path = tactics_dir / "profile.json"
         if path.is_symlink():
             return None, f"Refusing to read symlink profile file: {path}"
         if not path.exists():

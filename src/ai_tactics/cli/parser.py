@@ -1,4 +1,4 @@
-"""Argument parser for Milestone 1 `orch` commands."""
+"""Argument parser for `orch` Milestone 1 & 2 commands."""
 
 from __future__ import annotations
 
@@ -17,27 +17,77 @@ class OrchArgumentParser(argparse.ArgumentParser):
 
 def _add_common_flags(parser: argparse.ArgumentParser, suppress_defaults: bool) -> None:
     default = argparse.SUPPRESS if suppress_defaults else False
-    parser.add_argument(
-        "--json",
-        dest="json_output",
-        action="store_true",
-        default=default,
-        help="Emit a single versioned JSON envelope on stdout.",
-    )
-    parser.add_argument(
-        "--non-interactive",
-        dest="non_interactive",
-        action="store_true",
-        default=default,
-        help="Never prompt or wait for interactive input.",
-    )
-    parser.add_argument(
-        "--dry-run",
-        dest="dry_run",
-        action="store_true",
-        default=default,
-        help="Preview changes without modifying files.",
-    )
+    parser.add_argument("--json", dest="json_output", action="store_true", default=default, help="Emit versioned JSON envelope on stdout.")
+    parser.add_argument("--non-interactive", dest="non_interactive", action="store_true", default=default, help="Never prompt for input.")
+    parser.add_argument("--dry-run", dest="dry_run", action="store_true", default=default, help="Preview changes without modifying files.")
+
+
+def _add_m1_subparsers(sub: argparse._SubParsersAction[OrchArgumentParser]) -> None:
+    for name, help_text in (("doctor", "Check environment, providers, repo, and configs."), ("providers", "List local AI CLIs.")):
+        _add_common_flags(sub.add_parser(name, help=help_text), suppress_defaults=True)
+    cfg_p = sub.add_parser("config", help="Inspect or validate effective configuration.")
+    _add_common_flags(cfg_p, suppress_defaults=True)
+    cfg_sub = cfg_p.add_subparsers(dest="config_action")
+    for action, help_text in (("show", "Show effective configuration."), ("validate", "Validate configs.")):
+        _add_common_flags(cfg_sub.add_parser(action, help=help_text), suppress_defaults=True)
+    ros_p = sub.add_parser("roster", help="Inspect or initialize ~/.config/orch/roster.toml.")
+    _add_common_flags(ros_p, suppress_defaults=True)
+    ros_init = ros_p.add_subparsers(dest="roster_action").add_parser("init", help="Initialize a single-tool roster.toml.")
+    ros_init.add_argument("--tool", default=None, help="Explicit tool name (e.g., claude, codex).")
+    ros_init.add_argument("--force", action="store_true", help="Overwrite existing roster.toml.")
+    _add_common_flags(ros_init, suppress_defaults=True)
+
+
+def _add_preset_subparsers(sub: argparse._SubParsersAction[OrchArgumentParser]) -> None:
+    preset_p = sub.add_parser("preset", help="Manage portable personal development presets.")
+    _add_common_flags(preset_p, suppress_defaults=True)
+    psub = preset_p.add_subparsers(dest="preset_action")
+    _add_common_flags(psub.add_parser("list", help="List saved presets."), suppress_defaults=True)
+    p_save = psub.add_parser("save", help="Save current project profile as a portable preset.")
+    p_save.add_argument("name", help="Preset name.")
+    p_save.add_argument("--force", action="store_true", help="Overwrite existing preset.")
+    _add_common_flags(p_save, suppress_defaults=True)
+    p_show = psub.add_parser("show", help="Display a saved preset.")
+    p_show.add_argument("name", help="Preset name.")
+    _add_common_flags(p_show, suppress_defaults=True)
+    p_exp = psub.add_parser("export", help="Export a portable preset to stdout or file.")
+    p_exp.add_argument("name", help="Preset name.")
+    p_exp.add_argument("-o", "--output", default=None, help="Destination file path.")
+    p_exp.add_argument("--force", action="store_true", help="Overwrite destination file.")
+    _add_common_flags(p_exp, suppress_defaults=True)
+    p_imp = psub.add_parser("import", help="Import a portable preset from a JSON file.")
+    p_imp.add_argument("file", help="Source preset JSON file.")
+    p_imp.add_argument("--name", default=None, help="Override imported preset name.")
+    p_imp.add_argument("--force", action="store_true", help="Overwrite existing preset.")
+    _add_common_flags(p_imp, suppress_defaults=True)
+
+
+def _add_m2_subparsers(sub: argparse._SubParsersAction[OrchArgumentParser]) -> None:
+    init_p = sub.add_parser("init", help="Scan project, build profile, and generate harness.")
+    init_p.add_argument("--defaults", action="store_true", help="Use recommended defaults from scanner.")
+    init_p.add_argument("--interview", action="store_true", help="Run interactive Python interview.")
+    init_p.add_argument("--preset", default=None, help="Apply a saved personal preset.")
+    init_p.add_argument("--manual", action="store_true", help="Configure settings manually.")
+    init_p.add_argument("--offline", action="store_true", help="Use deterministic offline templates.")
+    init_p.add_argument("--resume", action="store_true", help="Resume saved interview draft.")
+    init_p.add_argument("--advanced", action="store_true", help="Include advanced interview questions.")
+    init_p.add_argument("--force", action="store_true", help="Overwrite existing profile or manual edits.")
+    _add_common_flags(init_p, suppress_defaults=True)
+
+    int_p = sub.add_parser("interview", help="Run full or single-section profile interview.")
+    int_p.add_argument("--section", default=None, help="Update a single profile section.")
+    int_p.add_argument("--resume", action="store_true", help="Resume saved interview draft.")
+    int_p.add_argument("--advanced", action="store_true", help="Include advanced interview questions.")
+    int_p.add_argument("--force", action="store_true", help="Overwrite manually edited artifacts.")
+    _add_common_flags(int_p, suppress_defaults=True)
+
+    _add_common_flags(sub.add_parser("validate", help="Validate profile.json, orchestrator.toml, and manifest."), suppress_defaults=True)
+
+    reg_p = sub.add_parser("regenerate", help="Regenerate derived harness artifacts from profile.json.")
+    reg_p.add_argument("--offline", action="store_true", help="Regenerate using offline templates.")
+    reg_p.add_argument("--force", action="store_true", help="Overwrite manually edited artifacts.")
+    _add_common_flags(reg_p, suppress_defaults=True)
+    _add_preset_subparsers(sub)
 
 
 def build_parser() -> OrchArgumentParser:
@@ -50,25 +100,6 @@ def build_parser() -> OrchArgumentParser:
     parser.add_argument("--version", dest="show_version", action="store_true", help="Show version and exit.")
     _add_common_flags(parser, suppress_defaults=False)
     sub = parser.add_subparsers(dest="command")
-
-    doc_p = sub.add_parser("doctor", help="Check environment, providers, repo, and configurations.")
-    _add_common_flags(doc_p, suppress_defaults=True)
-
-    prov_p = sub.add_parser("providers", help="List detected local AI CLIs and capability status.")
-    _add_common_flags(prov_p, suppress_defaults=True)
-
-    cfg_p = sub.add_parser("config", help="Inspect or validate effective configuration.")
-    _add_common_flags(cfg_p, suppress_defaults=True)
-    cfg_sub = cfg_p.add_subparsers(dest="config_action")
-    for action, help_text in (("show", "Show effective configuration."), ("validate", "Validate configs.")):
-        p = cfg_sub.add_parser(action, help=help_text)
-        _add_common_flags(p, suppress_defaults=True)
-
-    ros_p = sub.add_parser("roster", help="Inspect or initialize ~/.config/orch/roster.toml.")
-    _add_common_flags(ros_p, suppress_defaults=True)
-    ros_sub = ros_p.add_subparsers(dest="roster_action")
-    ros_init = ros_sub.add_parser("init", help="Initialize a single-tool roster.toml.")
-    ros_init.add_argument("--tool", default=None, help="Explicit tool name (e.g., claude, codex).")
-    ros_init.add_argument("--force", action="store_true", help="Overwrite existing roster.toml.")
-    _add_common_flags(ros_init, suppress_defaults=True)
+    _add_m1_subparsers(sub)
+    _add_m2_subparsers(sub)
     return parser
