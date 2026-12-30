@@ -8,6 +8,7 @@ from typing import TextIO
 
 from ai_tactics.application.harness_use_cases import HarnessUseCases
 from ai_tactics.application.integration_use_cases import IntegrationUseCases
+from ai_tactics.application.orchestration_use_cases import OrchestrationUseCases
 from ai_tactics.application.use_cases import FoundationUseCases
 from ai_tactics.cli.envelope import build_error_envelope, build_success_envelope, dump_envelope
 from ai_tactics.cli.harness_handler import (
@@ -18,6 +19,7 @@ from ai_tactics.cli.harness_handler import (
     handle_regenerate,
     handle_validate,
 )
+from ai_tactics.cli.orchestration_handler import handle_orchestration
 from ai_tactics.cli.parser import build_parser
 from ai_tactics.cli.renderer import (
     doctor_to_dict,
@@ -106,11 +108,15 @@ def _handle_doctor(
     return _emit(args.json_output, "doctor", "ok", data, render_doctor_text(report), out)
 
 
+ORCHESTRATION_COMMANDS = frozenset({"run", "status", "show", "resume", "review", "approve", "reject", "clean"})
+
+
 def _dispatch(
     args: argparse.Namespace,
     use_cases: FoundationUseCases,
     harness: HarnessUseCases | None,
     integration: IntegrationUseCases | None,
+    orchestration: OrchestrationUseCases | None,
     working_dir: str,
     out: TextIO,
 ) -> int:
@@ -125,6 +131,8 @@ def _dispatch(
         return _handle_roster(args, use_cases, out)
     if args.command == "integrate" and integration is not None:
         return handle_integrate(args, integration, working_dir, out)
+    if args.command in ORCHESTRATION_COMMANDS and orchestration is not None:
+        return handle_orchestration(args, orchestration, working_dir, out)
     if harness is not None:
         m2_map = {
             "init": handle_init,
@@ -149,7 +157,10 @@ def _emit_error(want_json: bool, cmd_name: str, exc: TacticsError, stdout: TextI
     return int(exc.exit_code)
 
 
-RECURSION_BLOCKED_COMMANDS = frozenset({"init", "interview", "regenerate", "integrate"})
+RECURSION_BLOCKED_COMMANDS = frozenset({
+    "init", "interview", "regenerate", "integrate",
+    "run", "resume", "review", "approve", "reject", "clean",
+})
 
 
 def _check_recursion_guard(command: str | None, is_worker_session: bool) -> None:
@@ -169,6 +180,7 @@ def execute_cli(
     err_out: TextIO | None = None,
     harness: HarnessUseCases | None = None,
     integration: IntegrationUseCases | None = None,
+    orchestration: OrchestrationUseCases | None = None,
     is_worker_session: bool = False,
 ) -> int:
     """Parse arguments, run the requested use case, and return an ExitCode int."""
@@ -187,7 +199,7 @@ def execute_cli(
         if getattr(args, "show_version", False):
             return _emit(args.json_output, "version", "ok", {"version": APP_VERSION}, f"orch {APP_VERSION}", stdout)
         _check_recursion_guard(args.command, is_worker_session)
-        return _dispatch(args, use_cases, harness, integration, working_dir, stdout)
+        return _dispatch(args, use_cases, harness, integration, orchestration, working_dir, stdout)
     except TacticsError as exc:
         return _emit_error(want_json, cmd_name, exc, stdout, stderr)
     except KeyboardInterrupt:

@@ -98,6 +98,46 @@ def _add_m2_subparsers(sub: argparse._SubParsersAction[OrchArgumentParser]) -> N
     _add_preset_subparsers(sub)
 
 
+def _add_m4_subparsers(sub: argparse._SubParsersAction[OrchArgumentParser]) -> None:
+    run_p = sub.add_parser("run", help="Run tactical multi-agent orchestration workflow.")
+    run_p.add_argument("--task", default=None, help="Task description text.")
+    run_p.add_argument("-f", "--file", default=None, help="Read task from file or '-' for stdin.")
+    run_p.add_argument("--from-head", action="store_true", help="Ignore uncommitted changes and branch from HEAD.")
+    _add_common_flags(run_p, suppress_defaults=True)
+
+    _add_common_flags(sub.add_parser("status", help="List tactical orchestration runs."), suppress_defaults=True)
+
+    show_p = sub.add_parser("show", help="Inspect a tactical orchestration run.")
+    show_p.add_argument("run_id", help="Run identifier.")
+    _add_common_flags(show_p, suppress_defaults=True)
+
+    res_p = sub.add_parser("resume", help="Resume a paused run or request bounded follow-up.")
+    res_p.add_argument("run_id", help="Run identifier.")
+    res_p.add_argument("-m", "--message", default=None, help="Human answer or follow-up instruction.")
+    _add_common_flags(res_p, suppress_defaults=True)
+
+    rev_p = sub.add_parser("review", help="Re-run missing/invalid review slots on unchanged verified tree.")
+    rev_p.add_argument("run_id", help="Run identifier.")
+    _add_common_flags(rev_p, suppress_defaults=True)
+
+    app_p = sub.add_parser("approve", help="Commit verified tree to orch/<id> after human review.")
+    app_p.add_argument("run_id", help="Run identifier.")
+    app_p.add_argument("-m", "--message", required=True, help="Approval commit reason.")
+    app_p.add_argument("--accept-finding", action="append", default=[], help="Exception: <slot>:<id>[=<reason>].")
+    app_p.add_argument("--reason", action="append", default=[], help="Reason paired with --accept-finding.")
+    _add_common_flags(app_p, suppress_defaults=True)
+
+    rej_p = sub.add_parser("reject", help="Reject run while preserving worktree.")
+    rej_p.add_argument("run_id", help="Run identifier.")
+    rej_p.add_argument("-m", "--message", required=True, help="Rejection reason.")
+    _add_common_flags(rej_p, suppress_defaults=True)
+
+    cln_p = sub.add_parser("clean", help="Remove worktree for a finished run.")
+    cln_p.add_argument("run_id", help="Run identifier.")
+    cln_p.add_argument("--force", action="store_true", help="Clean even if run is active.")
+    _add_common_flags(cln_p, suppress_defaults=True)
+
+
 def build_parser() -> OrchArgumentParser:
     """Create the top-level CLI parser for `orch`."""
     parser = OrchArgumentParser(
@@ -110,4 +150,5 @@ def build_parser() -> OrchArgumentParser:
     sub = parser.add_subparsers(dest="command")
     _add_m1_subparsers(sub)
     _add_m2_subparsers(sub)
+    _add_m4_subparsers(sub)
     return parser
