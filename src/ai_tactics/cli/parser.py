@@ -138,6 +138,23 @@ def _add_m4_subparsers(sub: argparse._SubParsersAction[OrchArgumentParser]) -> N
     _add_common_flags(cln_p, suppress_defaults=True)
 
 
+def _add_m5_subparsers(sub: argparse._SubParsersAction[OrchArgumentParser]) -> None:
+    hist_p = sub.add_parser("history", help="Inspect local tactical execution history or judge findings.")
+    hist_p.add_argument("--limit", type=int, default=20, help="Maximum entries to show (default: 20).")
+    hist_p.add_argument("--status", choices=["committed", "rejected", "failed"], default=None, help="Filter by status.")
+    _add_common_flags(hist_p, suppress_defaults=True)
+    hist_sub = hist_p.add_subparsers(dest="history_action")
+    judge_p = hist_sub.add_parser("judge", help="Record a human-confirmed verdict for a review finding.")
+    judge_p.add_argument("run_id", help="Run identifier.")
+    judge_p.add_argument("finding_ref", help="Finding reference in '<slot_id>:<finding_id>' format.")
+    judge_p.add_argument("--verdict", choices=["valid", "false_positive"], required=True, help="Human-confirmed verdict.")
+    _add_common_flags(judge_p, suppress_defaults=True)
+
+    rep_p = sub.add_parser("report", help="Display tactical effectiveness and workflow comparison report.")
+    rep_p.add_argument("--compare", action="store_true", help="Include workflow comparison breakdown in text output.")
+    _add_common_flags(rep_p, suppress_defaults=True)
+
+
 def build_parser() -> OrchArgumentParser:
     """Create the top-level CLI parser for `orch`."""
     parser = OrchArgumentParser(
@@ -151,4 +168,5 @@ def build_parser() -> OrchArgumentParser:
     _add_m1_subparsers(sub)
     _add_m2_subparsers(sub)
     _add_m4_subparsers(sub)
+    _add_m5_subparsers(sub)
     return parser

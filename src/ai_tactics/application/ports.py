@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Protocol
 
+from ai_tactics.domain.observability import FindingJudgementEvent, HistoryEntry, HistoryLoadResult
 from ai_tactics.domain.project_config import OrchestratorConfig
 from ai_tactics.domain.providers import DetectedProvider, ProvidersConfig
 from ai_tactics.domain.roster import RosterConfig
@@ -110,3 +111,13 @@ class DraftStorePort(Protocol):
     def save_draft(self, repo_root: str, draft: dict[str, object]) -> str: ...
 
     def clear_draft(self, repo_root: str) -> None: ...
+
+
+class HistoryStorePort(Protocol):
+    """Typed local observability history store (~/.local/state/orch/<repo-id>/history.jsonl)."""
+
+    def save_entry(self, repo_root: str, entry: HistoryEntry) -> bool: ...
+
+    def append_judgement(self, repo_root: str, event: FindingJudgementEvent) -> None: ...
+
+    def load_history(self, repo_root: str) -> HistoryLoadResult: ...
