@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ai_tactics.application.harness_use_cases import HarnessApplyResult, ValidationResult
+from ai_tactics.application.integration_use_cases import IntegrationResult
 from ai_tactics.domain.preset import Preset, preset_to_dict
 
 
@@ -74,4 +75,29 @@ def render_preset_show_text(preset: Preset) -> str:
         if key in ("schema_version", "name"):
             continue
         lines.append(f"  [{key}] {val}")
+    return "\n".join(lines)
+
+
+def integration_result_to_dict(res: IntegrationResult) -> dict[str, object]:
+    """Serialize IntegrationResult for `orch integrate --json`."""
+    return {
+        "repo_root": res.repo_root,
+        "providers": list(res.providers),
+        "removed": res.removed,
+        "written": res.written,
+        "dry_run": res.dry_run,
+        "files": [{"path": d.path, "status": d.status} for d in res.diffs],
+        "diffs": {d.path: d.unified_diff for d in res.diffs if d.unified_diff},
+    }
+
+
+def render_integration_text(res: IntegrationResult) -> str:
+    """Format `orch integrate` summary and unified diffs."""
+    action = "remove" if res.removed else "apply"
+    prefix = f"[dry-run] Would {action}" if res.dry_run else f"Completed {action}"
+    lines = [f"{prefix} integration ({', '.join(res.providers)}) in {res.repo_root}:"]
+    for diff in res.diffs:
+        lines.append(f"  - {diff.path} [{diff.status}]")
+        if res.dry_run and diff.unified_diff:
+            lines.append(diff.unified_diff.rstrip("\n"))
     return "\n".join(lines)

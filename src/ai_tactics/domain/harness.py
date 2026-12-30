@@ -20,10 +20,10 @@ ALLOWED_HARNESS_PATHS = frozenset({
 
 @dataclass(frozen=True)
 class PlannedArtifact:
-    """Single planned harness document with relative path and rendered content."""
+    """Single planned file change (content=None represents explicit deletion)."""
 
     path: str
-    content: str
+    content: str | None
 
 
 @dataclass(frozen=True)
@@ -31,13 +31,24 @@ class FileDiff:
     """Unified diff preview for one planned file change."""
 
     path: str
-    status: str  # "create", "update", "unchanged"
+    status: str  # "create", "update", "delete", "unchanged"
     unified_diff: str
 
 
 def _policy_block(lines: list[str]) -> str:
     body = "\n".join(lines)
     return f"<!-- ai-tactics:policy:begin -->\n{body}\n<!-- ai-tactics:policy:end -->\n"
+
+
+def extract_policy_block(rendered_md: str) -> str:
+    """Extract the deterministic mandatory policy block from a rendered offline document."""
+    begin = "<!-- ai-tactics:policy:begin -->"
+    end = "<!-- ai-tactics:policy:end -->"
+    start = rendered_md.find(begin)
+    stop = rendered_md.find(end)
+    if start == -1 or stop == -1 or stop < start:
+        return ""
+    return rendered_md[start : stop + len(end)] + "\n"
 
 
 def _render_architecture_md(profile: ProjectProfile) -> str:
@@ -178,16 +189,21 @@ def compute_file_diffs(
     planned: tuple[PlannedArtifact, ...],
     existing: dict[str, str | None],
 ) -> tuple[FileDiff, ...]:
-    """Compute unified diffs for planned harness artifacts against current contents."""
+    """Compute unified diffs for planned creates, updates, and deletions."""
     diffs: list[FileDiff] = []
     for item in planned:
         old_text = existing.get(item.path)
-        if old_text is None:
+        if item.content is None:
+            if old_text is None:
+                diffs.append(FileDiff(item.path, "unchanged", ""))
+            else:
+                diff_lines = difflib.unified_diff(
+                    old_text.splitlines(keepends=True), [], fromfile=f"a/{item.path}", tofile="/dev/null"
+                )
+                diffs.append(FileDiff(item.path, "delete", "".join(diff_lines)))
+        elif old_text is None:
             diff_lines = difflib.unified_diff(
-                [],
-                item.content.splitlines(keepends=True),
-                fromfile="/dev/null",
-                tofile=f"b/{item.path}",
+                [], item.content.splitlines(keepends=True), fromfile="/dev/null", tofile=f"b/{item.path}"
             )
             diffs.append(FileDiff(item.path, "create", "".join(diff_lines)))
         elif old_text == item.content:

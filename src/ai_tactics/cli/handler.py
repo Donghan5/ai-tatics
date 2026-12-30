@@ -7,10 +7,12 @@ import sys
 from typing import TextIO
 
 from ai_tactics.application.harness_use_cases import HarnessUseCases
+from ai_tactics.application.integration_use_cases import IntegrationUseCases
 from ai_tactics.application.use_cases import FoundationUseCases
 from ai_tactics.cli.envelope import build_error_envelope, build_success_envelope, dump_envelope
 from ai_tactics.cli.harness_handler import (
     handle_init,
+    handle_integrate,
     handle_interview,
     handle_preset,
     handle_regenerate,
@@ -108,6 +110,7 @@ def _dispatch(
     args: argparse.Namespace,
     use_cases: FoundationUseCases,
     harness: HarnessUseCases | None,
+    integration: IntegrationUseCases | None,
     working_dir: str,
     out: TextIO,
 ) -> int:
@@ -120,6 +123,8 @@ def _dispatch(
         return _handle_config(args, use_cases, working_dir, out)
     if args.command == "roster":
         return _handle_roster(args, use_cases, out)
+    if args.command == "integrate" and integration is not None:
+        return handle_integrate(args, integration, working_dir, out)
     if harness is not None:
         m2_map = {
             "init": handle_init,
@@ -144,6 +149,18 @@ def _emit_error(want_json: bool, cmd_name: str, exc: TacticsError, stdout: TextI
     return int(exc.exit_code)
 
 
+RECURSION_BLOCKED_COMMANDS = frozenset({"init", "interview", "regenerate", "integrate"})
+
+
+def _check_recursion_guard(command: str | None, is_worker_session: bool) -> None:
+    if is_worker_session and command in RECURSION_BLOCKED_COMMANDS:
+        raise TacticsError(
+            "RECURSIVE_INVOCATION",
+            f"Refusing recursive invocation of 'orch {command}' inside a worker session.",
+            ExitCode.INPUT_ERROR,
+        )
+
+
 def execute_cli(
     argv: list[str],
     use_cases: FoundationUseCases,
@@ -151,12 +168,12 @@ def execute_cli(
     out: TextIO | None = None,
     err_out: TextIO | None = None,
     harness: HarnessUseCases | None = None,
+    integration: IntegrationUseCases | None = None,
+    is_worker_session: bool = False,
 ) -> int:
     """Parse arguments, run the requested use case, and return an ExitCode int."""
-    stdout = out if out is not None else sys.stdout
-    stderr = err_out if err_out is not None else sys.stderr
-    want_json = "--json" in argv
-    cmd_name = _infer_command_name(argv)
+    stdout, stderr = (out or sys.stdout), (err_out or sys.stderr)
+    want_json, cmd_name = ("--json" in argv), _infer_command_name(argv)
     parser = build_parser()
     try:
         if not argv:
@@ -169,7 +186,8 @@ def execute_cli(
         args = parser.parse_args(argv)
         if getattr(args, "show_version", False):
             return _emit(args.json_output, "version", "ok", {"version": APP_VERSION}, f"orch {APP_VERSION}", stdout)
-        return _dispatch(args, use_cases, harness, working_dir, stdout)
+        _check_recursion_guard(args.command, is_worker_session)
+        return _dispatch(args, use_cases, harness, integration, working_dir, stdout)
     except TacticsError as exc:
         return _emit_error(want_json, cmd_name, exc, stdout, stderr)
     except KeyboardInterrupt:

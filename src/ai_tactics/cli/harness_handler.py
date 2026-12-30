@@ -7,10 +7,13 @@ import sys
 from typing import TextIO
 
 from ai_tactics.application.harness_use_cases import HarnessApplyResult, HarnessUseCases
+from ai_tactics.application.integration_use_cases import IntegrationUseCases
 from ai_tactics.cli.envelope import build_error_envelope, build_success_envelope, dump_envelope
 from ai_tactics.cli.harness_renderer import (
     apply_result_to_dict,
+    integration_result_to_dict,
     render_apply_result_text,
+    render_integration_text,
     render_preset_list_text,
     render_preset_show_text,
     render_validation_text,
@@ -115,15 +118,18 @@ def handle_init(args: argparse.Namespace, harness: HarnessUseCases, working_dir:
                 ("Re-run with 'orch init --defaults --offline --non-interactive'.",),
             )
         mode = prompt_init_mode()
+    if args.offline and args.provider:
+        raise ConfigValidationError("Cannot combine '--offline' and '--provider'.")
+    provider = args.provider
     if mode == "defaults":
-        res = harness.init_defaults(working_dir, dry_run=args.dry_run, force=args.force)
+        res = harness.init_defaults(working_dir, dry_run=args.dry_run, force=args.force, provider=provider)
         return _emit(args.json_output, "init", "ok", apply_result_to_dict(res), render_apply_result_text(res), out)
     if mode == "preset":
         preset_name = args.preset
         if not preset_name:
             _require_interactive(args)
             preset_name = input("Preset name> ").strip()
-        res = harness.init_preset(working_dir, preset_name, dry_run=args.dry_run, force=args.force)
+        res = harness.init_preset(working_dir, preset_name, dry_run=args.dry_run, force=args.force, provider=provider)
         return _emit(args.json_output, "init", "ok", apply_result_to_dict(res), render_apply_result_text(res), out)
     return _run_interview_flow(args, harness, working_dir, out, "init", section=None, allow_existing=False)
 
@@ -148,9 +154,26 @@ def handle_validate(args: argparse.Namespace, harness: HarnessUseCases, working_
 
 
 def handle_regenerate(args: argparse.Namespace, harness: HarnessUseCases, working_dir: str, out: TextIO) -> int:
-    """Handle `orch regenerate [--offline] [--dry-run] [--force]`."""
-    res = harness.regenerate_offline(working_dir, dry_run=args.dry_run, force=args.force)
+    """Handle `orch regenerate [--offline | --provider <name>] [--dry-run] [--force]`."""
+    if args.offline and args.provider:
+        raise ConfigValidationError("Cannot combine '--offline' and '--provider'.")
+    res = harness.regenerate_offline(
+        working_dir,
+        dry_run=args.dry_run,
+        force=args.force,
+        provider=args.provider,
+        explicit_offline=args.offline,
+    )
     return _emit(args.json_output, "regenerate", "ok", apply_result_to_dict(res), render_apply_result_text(res), out)
+
+
+def handle_integrate(
+    args: argparse.Namespace, integration: IntegrationUseCases, working_dir: str, out: TextIO
+) -> int:
+    """Handle `orch integrate [claude|codex|gemini|skill] [--dry-run] [--remove] [--force]`."""
+    targets = tuple(args.providers) if args.providers else ()
+    res = integration.integrate(working_dir, targets, dry_run=args.dry_run, remove=args.remove, force=args.force)
+    return _emit(args.json_output, "integrate", "ok", integration_result_to_dict(res), render_integration_text(res), out)
 
 
 def handle_preset(args: argparse.Namespace, harness: HarnessUseCases, working_dir: str, out: TextIO) -> int:

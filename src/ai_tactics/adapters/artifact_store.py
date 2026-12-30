@@ -1,4 +1,4 @@
-"""Safe .tactics/ artifact store with strict allowlists, symlink refusal, and atomic rollback."""
+"""Safe .tactics/ & integration artifact store with strict allowlists and atomic rollback."""
 
 from __future__ import annotations
 
@@ -54,8 +54,9 @@ def _stage_bytes(target: Path, data: bytes, mode: int, prefix: str) -> Path:
     return tmp_path
 
 
-def _rollback_applied(applied: list[tuple[Path, Path | None]]) -> list[str]:
+def _rollback_applied(applied: list[tuple[Path, Path | None]]) -> tuple[list[str], set[Path]]:
     failures: list[str] = []
+    preserved_backups: set[Path] = set()
     for target, backup_path in reversed(applied):
         try:
             if backup_path is None:
@@ -64,12 +65,15 @@ def _rollback_applied(applied: list[tuple[Path, Path | None]]) -> list[str]:
                 os.replace(backup_path, target)
         except OSError as exc:
             failures.append(f"{target}: {exc}")
-    return failures
+            if backup_path is not None:
+                preserved_backups.add(backup_path)
+    return failures, preserved_backups
 
 
-def _cleanup_paths(paths: list[Path | None]) -> None:
+def _cleanup_paths(paths: list[Path | None], preserve: set[Path] | None = None) -> None:
+    keep = preserve or set()
     for path in paths:
-        if path is not None:
+        if path is not None and path not in keep:
             try:
                 path.unlink(missing_ok=True)
             except OSError:
@@ -77,13 +81,16 @@ def _cleanup_paths(paths: list[Path | None]) -> None:
 
 
 class HarnessStoreAdapter:
-    """Implements HarnessStorePort with pre-allocated backups and manifest-last atomic apply."""
+    """Implements HarnessStorePort with byte-exact backups, mode preservation, and manifest-last apply."""
 
     def __init__(self, replace_fn: Callable[[Path, Path], None] | None = None) -> None:
         self._replace_fn = replace_fn or os.replace
 
-    def read_project_file(self, repo_root: str, rel_path: str) -> str | None:
-        target = _validate_safe_path(Path(repo_root), rel_path, READ_ALLOWLIST)
+    def read_project_file(
+        self, repo_root: str, rel_path: str, allowed_paths: frozenset[str] | None = None
+    ) -> str | None:
+        allow = allowed_paths if allowed_paths is not None else READ_ALLOWLIST
+        target = _validate_safe_path(Path(repo_root), rel_path, allow)
         if not target.exists():
             return None
         try:
@@ -92,7 +99,7 @@ class HarnessStoreAdapter:
                 raise UnsafePathError(f"Refusing to read non-regular file: {target}")
             if st.st_size > MAX_READ_BYTES:
                 raise ConfigValidationError(f"File exceeds {MAX_READ_BYTES} byte limit: {target}")
-            return target.read_text(encoding="utf-8")
+            return target.read_bytes().decode("utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             raise ConfigValidationError(f"Failed to read {target}: {exc}") from exc
 
@@ -112,30 +119,36 @@ class HarnessStoreAdapter:
         return raw, None
 
     def apply_files_atomically(
-        self, repo_root: str, files: dict[str, str], allowed_paths: frozenset[str]
+        self, repo_root: str, files: dict[str, str | None], allowed_paths: frozenset[str]
     ) -> tuple[str, ...]:
-        """Stage files & backups, replace with manifest last, and roll back completely on failure."""
+        """Stage files & backups, preserve modes, write manifest last, and roll back cleanly."""
         root = Path(repo_root)
-        # Order so .tactics/manifest.json is always published last.
         ordered = sorted(files.items(), key=lambda kv: (kv[0] == ".tactics/manifest.json", kv[0]))
         targets = [(rel, _validate_safe_path(root, rel, allowed_paths), content) for rel, content in ordered]
-        staged: list[tuple[Path, Path, Path | None]] = []
+        staged: list[tuple[Path, Path | None, Path | None]] = []
+        created_backups: list[Path | None] = []
         applied: list[tuple[Path, Path | None]] = []
         try:
             for _, target, content in targets:
                 backup: Path | None = None
+                file_mode = 0o644
                 if target.exists():
                     st = target.stat()
-                    backup = _stage_bytes(target, target.read_bytes(), stat.S_IMODE(st.st_mode), f".bak.{target.name}.")
-                tmp = _stage_bytes(target, content.encode("utf-8"), 0o644, f".{target.name}.")
+                    file_mode = stat.S_IMODE(st.st_mode)
+                    backup = _stage_bytes(target, target.read_bytes(), file_mode, f".bak.{target.name}.")
+                    created_backups.append(backup)
+                tmp = _stage_bytes(target, content.encode("utf-8"), file_mode, f".{target.name}.") if content is not None else None
                 staged.append((target, tmp, backup))
             for target, tmp, backup in staged:
                 applied.append((target, backup))
-                self._replace_fn(tmp, target)
+                if tmp is not None:
+                    self._replace_fn(tmp, target)
+                else:
+                    target.unlink(missing_ok=True)
         except BaseException as exc:
             _cleanup_paths([tmp for _, tmp, _ in staged])
-            rb_errors = _rollback_applied(applied)
-            _cleanup_paths([bak for _, _, bak in staged])
+            rb_errors, preserved = _rollback_applied(applied)
+            _cleanup_paths(created_backups, preserve=preserved)
             if rb_errors:
                 raise ExecutionError("ROLLBACK_INCOMPLETE", f"Apply failed ({exc}); rollback errors: {'; '.join(rb_errors)}") from exc
             if isinstance(exc, (UnsafePathError, ConfigValidationError, ExecutionError)):
@@ -143,5 +156,5 @@ class HarnessStoreAdapter:
             if isinstance(exc, OSError):
                 raise ExecutionError("WRITE_FAILED", f"Atomic apply failed and rolled back cleanly: {exc}") from exc
             raise
-        _cleanup_paths([bak for _, _, bak in staged])
+        _cleanup_paths(created_backups)
         return tuple(rel for rel, _, _ in targets)

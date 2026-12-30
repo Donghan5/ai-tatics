@@ -60,15 +60,31 @@ class ConfigStorePort(Protocol):
     def save_roster_toml(self, content: str, overwrite: bool = False) -> str: ...
 
 
-class HarnessStorePort(Protocol):
-    """Persistence port for .tactics/ profile, manifest, and derived artifacts."""
+class HarnessProviderPort(Protocol):
+    """Provider-agnostic AI CLI adapter for structured harness generation (no direct file writes)."""
 
-    def read_project_file(self, repo_root: str, rel_path: str) -> str | None: ...
+    def generate_harness(
+        self,
+        provider_name: str,
+        executable: str,
+        request_payload: dict[str, object],
+        repo_root: str,
+        extra_args: tuple[str, ...] = (),
+        timeout_seconds: float = 120.0,
+    ) -> str: ...
+
+
+class HarnessStorePort(Protocol):
+    """Persistence port for .tactics/ profile, manifest, derived artifacts, and integrations."""
+
+    def read_project_file(
+        self, repo_root: str, rel_path: str, allowed_paths: frozenset[str] | None = None
+    ) -> str | None: ...
 
     def load_manifest_raw(self, repo_root: str) -> tuple[dict[str, object] | None, str | None]: ...
 
     def apply_files_atomically(
-        self, repo_root: str, files: dict[str, str], allowed_paths: frozenset[str]
+        self, repo_root: str, files: dict[str, str | None], allowed_paths: frozenset[str]
     ) -> tuple[str, ...]: ...
 
 
