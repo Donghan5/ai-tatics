@@ -1,0 +1,10 @@
+[project]
+name = "ai-tactics"
+version = "0.1.0-dev"
+description = "Local-first, provider-agnostic AI coding harness builder and tactical multi-agent orchestrator."
+readme = "SPEC.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+orch = "ai_tactics.__main__:main"
