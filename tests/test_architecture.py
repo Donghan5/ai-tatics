@@ -27,6 +27,7 @@ ALLOWED_DOMAIN_STDLIB = frozenset({
     "dataclasses",
     "difflib",
     "enum",
+    "fnmatch",
     "functools",
     "hashlib",
     "itertools",
