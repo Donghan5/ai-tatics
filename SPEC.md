@@ -191,6 +191,7 @@ orch approve <run-id> -m "Verified cancellation handling and tests"
 | `orch validate` | M2 | Validate `.tactics/profile.json`, `orchestrator.toml`, cross-file consistency, and manifest integrity |
 | `orch preset save\|list\|show\|export\|import` | M2 | Manage portable preference presets in `~/.config/orch/presets/` |
 | `orch regenerate [--dry-run] [--offline]` | M2/M3 | Re-render harness artifacts from current profile while preserving manual edits |
+| `orch handoff` | M3 | Print the task that lets the user's own coding agent complete `.tactics/harness.md` (read-only) |
 | `orch integrate [provider] [--dry-run] [--remove]` | M3 | Opt-in installation/removal of agent instruction hooks or skills |
 | `orch run --task "..." \| -f task.md \| -` | M4 | Execute tactical workflow: prepare → plan → implement → validate → review |
 | `orch status` / `orch show <id>` | M4 | List runs or inspect phase, calls, findings, diff, and risks for a run |
@@ -261,7 +262,13 @@ Running `orch init` without mode flags:
 - In an interactive terminal (TTY): displays a selection menu for the four modes.
 - With `--non-interactive` (or non-TTY): requires an explicit mode (`--defaults` or `--preset <name>`) and fails fast with exit code `2` rather than waiting for input.
 
-Additional flags: `--offline`, `--dry-run`, `--non-interactive`, `--json`, `--check "<command>"`, `--with-orchestrator`.
+Additional flags: `--offline`, `--dry-run`, `--non-interactive`, `--json`, `--with-orchestration`, `--check "<command>"`.
+
+`--with-orchestration` sets `workflow.orchestration_enabled` and creates a starter `orchestrator.toml` (Section 17.3) from scanner facts, profile policy, and defaults:
+
+- An existing `orchestrator.toml` is never overwritten, even with `--force`. The created file is user-owned and is not tracked in `manifest.json`.
+- Check commands come from repeatable `--check` flags (which require `--with-orchestration`), otherwise from the scan. If the scan is not high-confidence, a TTY prompts; otherwise a lower-confidence command is reported as a note, and a missing one fails with exit code `2`.
+- In an already initialized project, `orch init --with-orchestration` without a mode flag keeps the existing profile answers and only adds orchestration.
 
 ### 8.2 Initialization & Interview Workflow
 
@@ -306,10 +313,17 @@ The interview is implemented **entirely in Python** using deterministic, structu
 - Interrupt safety (`Ctrl+C`): optionally save an in-progress draft under `~/.local/state/orch/` so a cancelled interview can be resumed without losing answers.
 - Concise default flow: core questions take under 2 minutes; advanced settings live behind an explicit opt-in expansion.
 
+**Setup language:** Interactive setup offers Korean and English, defaulting from the locale; the choice also becomes the default `communication.user_language`. An existing profile's language is reused. Flags, `--json`, and non-interactive output stay English.
+
+**Save and next steps:** Before writing, interactive setup lists each file with its purpose in plain words and requires an explicit `y`. JSON is never printed there; `d` shows the harness text. After saving, it prints numbered next steps. `--dry-run` still prints complete diffs.
+
+**Plain-language rule:** Default questions must be answerable by someone who knows neither AI Tactics nor software terminology. They avoid internal vocabulary (formations, roles, escalation), label every choice, and accept Enter for "not sure". Everything else requires `--advanced` or `--section <name>`. `--provider` is not currently supported with the interview; use `orch handoff`.
+
 ### 8.4 Interview Categories
 
 | Section | ID | Topics Covered |
 |---|---|---|
+| **Project Context** | `context` | Free text only a person can supply: purpose, common AI mistakes, sensitive areas, definition of done. Optional, and never included in presets |
 | **A. Development Philosophy** | `philosophy` | Primary priority (`speed`, `maintainability`, `code_quality`, `learning`, `reliability`, `balanced`, `custom`), strictness (`relaxed`, `balanced`, `strict`) |
 | **B. Coding Standards** | `coding` | Max function lines (or unlimited), max parameters, max local variables, naming conventions, comment policy, documentation policy, early returns, error handling, type annotations, testing requirements, complexity preferences |
 | **C. Architecture** | `architecture` | Preserve existing architecture (default) or choose Clean, Hexagonal, Layered, Modular Monolith, or Custom; dependency direction (`inward`, `layered`, `unconstrained`), principles (`SOLID`, `DRY`, `KISS`, etc.) |
@@ -386,9 +400,17 @@ The interview is implemented **entirely in Python** using deterministic, structu
     "progress_reporting": "milestone",
     "learning_mode": false,
     "review_verbosity": "actionable"
+  },
+  "context": {
+    "purpose": "Booking service for small salons",
+    "pitfalls": "",
+    "sensitive_areas": "Payments and login",
+    "done_criteria": ""
   }
 }
 ```
+
+`context` is optional, so earlier `schema_version = 1` profiles remain valid. Each field holds at most 2000 characters.
 
 ### 9.2 Validation & Integrity Requirements
 
@@ -420,11 +442,7 @@ my-project/
 └── .tactics/
     ├── profile.json           # Canonical declared project preferences & policies
     ├── manifest.json          # Machine-owned artifact metadata & SHA-256 hashes
-    ├── architecture.md        # Derived artifact (generated only if enabled)
-    ├── clean-code.md          # Derived artifact
-    ├── workflow.md            # Derived artifact
-    ├── testing.md             # Derived artifact
-    └── permissions.md         # Derived artifact
+    └── harness.md             # The single harness: orch-owned rules block + project guide
 ```
 
 **Personal Configuration (`$XDG_CONFIG_HOME/orch/`, default `~/.config/orch/`):**
@@ -590,10 +608,7 @@ flowchart TD
     }
   },
   "requested_artifacts": [
-    ".tactics/architecture.md",
-    ".tactics/clean-code.md",
-    ".tactics/testing.md",
-    ".tactics/permissions.md"
+    ".tactics/harness.md"
   ],
   "constraints": {
     "max_artifact_bytes": 32768,
@@ -611,8 +626,8 @@ flowchart TD
   "schema_version": 1,
   "artifacts": [
     {
-      "path": ".tactics/architecture.md",
-      "content": "# Architecture Guidelines\n\nFollow inward-facing dependencies..."
+      "path": ".tactics/harness.md",
+      "content": "## Commands\n\n- Run the tests with..."
     }
   ]
 }
@@ -633,9 +648,19 @@ flowchart TD
 | **Mandatory Policy Block** | Python (100% deterministic) | Numeric limits (`max_function_lines`, `max_parameters`), permission flags (`git_push: false`, `deploy: false`), protected paths, approval requirements, reviewer counts, configured check commands, execution budgets |
 | **Contextual Guidance** | Offline Templates OR AI Provider | Project-specific architectural explanations, idiomatic examples, framework-specific recommendations, onboarding narrative |
 
-**Invariant:** Every generated `.tactics/*.md` file begins with a Python-rendered mandatory policy summary block (or references locked policy values directly). An AI-generated narrative can never override a mandatory policy selected during the interview.
+**Invariant:** `.tactics/harness.md` begins with a Python-rendered mandatory policy summary block (or references locked policy values directly). An AI-generated narrative can never override a mandatory policy selected during the interview.
 
 **Documented Limitation:** Static validation can verify schema structure, path allowlists, byte limits, and presence of verbatim mandatory policy blocks, but it **cannot guarantee complete semantic consistency** of arbitrary natural-language prose generated by an LLM. Therefore, hard enforcement always relies on deterministic Python checks (profile validation, AST/quality checks, orchestrator path/permission guards), never on prose alone.
+
+### 12.5 Handoff to the User's Own Agent
+
+The primary way to complete a harness is to delegate it to the coding agent the user already works with. After `orch init`, the user tells that agent: *"Run `orch handoff` and follow its instructions."*
+
+- `orch handoff` is read-only and calls no model. It prints one task containing the interview answers, scanner facts with confidence, steps, and limits (`--json`: `data.prompt`).
+- The agent explores the repository in its own session, under its own permissions, and replaces only the project guide below the rules block.
+- After interactive setup, `orch` may offer to open an installed agent with this task as its first message. It warns about usage, starts only on an explicit choice (Enter means later), and never does so with `--json`, `--non-interactive`, `--dry-run`, or without a terminal. Only CLIs whose interactive prompt arguments were verified are offered (`claude`, `codex`, `agy`); entries disabled in `providers.toml` and executables inside the repository are not.
+- That session belongs to the user: it runs in the foreground with the user's own environment, sign-in, and permission prompts, and is not a worker session. When it closes, `orch` reports whether the guide was written and whether the rules block is intact.
+- `orch` owns the rules block; the agent or user owns the guide once it is edited. `manifest.json` records this as `ownership: "customized"`, with the block hash in `policy_sha256`.
 
 ---
 
@@ -648,7 +673,7 @@ orch init --defaults --offline
 orch regenerate --offline
 ```
 
-Offline mode uses bundled, deterministic Python templates that render usable `.tactics/*.md` guides directly from the validated `.tactics/profile.json` and scanner facts. A project initialized offline can be upgraded later with AI-assisted prose via `orch regenerate` once a provider is configured.
+Offline mode uses bundled, deterministic Python templates that render a usable `.tactics/harness.md` directly from the validated `.tactics/profile.json` and scanner facts. A project initialized offline can be upgraded later with AI-assisted prose via `orch regenerate` once a provider is configured.
 
 ---
 
@@ -678,9 +703,10 @@ Commands:
   "generated_at": "2026-12-30T12:00:00Z",
   "artifacts": [
     {
-      "path": ".tactics/clean-code.md",
+      "path": ".tactics/harness.md",
       "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
-      "ownership": "generated"
+      "ownership": "generated",
+      "policy_sha256": "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752"
     }
   ],
   "managed_sections": [
@@ -699,6 +725,8 @@ Commands:
 - **Regeneration:** `orch regenerate` (and `--dry-run`) compares current files against SHA-256 hashes in `.tactics/manifest.json`:
   - **Unmodified generated file:** Safe to update after diff preview and confirmation.
   - **Manually edited generated file (hash mismatch):** Flagged as a conflict. Interactive mode offers: keep manual file, overwrite with new generated content, or write `.new` side-by-side. Non-interactive mode refuses to overwrite modified files and exits with code `3` (or `2` if conflicting flags) unless an explicit conflict policy is passed.
+  - **Customized guide with an intact rules block:** Not a conflict for offline regeneration, which updates only the rules block. Provider generation would replace the guide, so it is refused without `--force`.
+  - **Earlier five-file layout:** Tracked, unmodified legacy files are removed when `harness.md` is created; edited ones are conflicts.
   - **User-authored files outside manifest:** Never touched.
 - **Atomic Rollback:** Multi-file updates stage temporary files and snapshot backups before applying. If any write fails mid-apply (disk full, permission error, symlink detected), all previously written files in that transaction are rolled back to their exact pre-apply state and `manifest.json` is left untouched.
 
@@ -1129,7 +1157,7 @@ All automated tests run via `make test` using Python's `unittest` with **zero ne
 ### Milestone 2 — Personalized Harness Builder (Offline)
 - **Scope:** Python interview engine (categories A–G, conditional questions, navigation, draft resume), initialization modes (`--defaults`, `--interview`, `--preset`, `--manual`, TTY menu), JSON profile schema & validator, preset management (`save/list/show/export/import`), offline deterministic template renderer, `.tactics/manifest.json`, diff preview, atomic writes with rollback, `orch validate`, `orch interview --section`, and `orch regenerate --offline`.
 - **Acceptance Criteria:**
-  - `orch init --defaults --offline` and `orch init --interview` produce valid `.tactics/profile.json`, `.tactics/manifest.json`, and usable `.tactics/*.md` with zero network/AI calls.
+  - `orch init --defaults --offline` and `orch init --interview` produce valid `.tactics/profile.json`, `.tactics/manifest.json`, and a usable `.tactics/harness.md` with zero network/AI calls.
   - Contradictory profiles are rejected with typed errors; manual edits to generated artifacts are detected on regeneration; simulated mid-write failures roll back cleanly.
   - Presets exported from one project apply cleanly to a different project after re-scanning.
 

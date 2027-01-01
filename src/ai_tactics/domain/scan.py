@@ -51,6 +51,7 @@ class ProjectScanReport:
     existing_instructions: tuple[str, ...]
     existing_configs: tuple[str, ...]
     uncertainties: tuple[str, ...]
+    source_globs: tuple[DetectedFact, ...] = ()
 
 
 def _fact_to_dict(fact: DetectedFact) -> dict[str, object]:
@@ -80,6 +81,7 @@ def scan_report_to_dict(report: ProjectScanReport) -> dict[str, object]:
         "test_frameworks": [_fact_to_dict(f) for f in report.test_frameworks],
         "test_commands": [_fact_to_dict(f) for f in report.test_commands],
         "architecture_indicators": [_fact_to_dict(f) for f in report.architecture_indicators],
+        "source_globs": [_fact_to_dict(f) for f in report.source_globs],
         "existing_instructions": list(report.existing_instructions),
         "existing_configs": list(report.existing_configs),
         "uncertainties": list(report.uncertainties),

@@ -74,12 +74,13 @@ class HarnessCliTests(unittest.TestCase):
             self.assertEqual(val_ok.returncode, 0, val_ok.stderr)
             self.assertTrue(json.loads(val_ok.stdout)["data"]["valid"])
 
-            clean_md = repo / ".tactics" / "clean-code.md"
-            clean_md.write_text(clean_md.read_text(encoding="utf-8") + "\n# manual edit\n", encoding="utf-8")
+            harness_md = repo / ".tactics" / "harness.md"
+            original = harness_md.read_text(encoding="utf-8")
+            harness_md.write_text(original.replace("## Safety", "# manual edit\n\n## Safety"), encoding="utf-8")
 
             val_warn = _run_orch(["validate", "--json"], repo, base)
             self.assertEqual(val_warn.returncode, 0)
-            self.assertIn(".tactics/clean-code.md", json.loads(val_warn.stdout)["data"]["manual_edits"])
+            self.assertIn(".tactics/harness.md", json.loads(val_warn.stdout)["data"]["manual_edits"])
 
             reg_blocked = _run_orch(["regenerate", "--offline", "--json"], repo, base)
             self.assertEqual(reg_blocked.returncode, 3)
@@ -87,7 +88,7 @@ class HarnessCliTests(unittest.TestCase):
 
             reg_forced = _run_orch(["regenerate", "--offline", "--force", "--json"], repo, base)
             self.assertEqual(reg_forced.returncode, 0, reg_forced.stderr)
-            self.assertNotIn("# manual edit", clean_md.read_text(encoding="utf-8"))
+            self.assertNotIn("# manual edit", harness_md.read_text(encoding="utf-8"))
 
     def test_preset_lifecycle_and_apply_to_different_repo(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -133,12 +134,12 @@ class HarnessCliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             repo = base / "repo"
-            _make_git_repo(repo, {"main.py": "pass\n", ".tactics/testing.md": "# my custom testing notes\n"})
+            _make_git_repo(repo, {"main.py": "pass\n", ".tactics/harness.md": "# my custom testing notes\n"})
 
-            # Untracked .tactics/testing.md must NOT be overwritten without --force
+            # Untracked .tactics/harness.md must NOT be overwritten without --force
             blocked = _run_orch(["init", "--defaults", "--offline", "--json"], repo, base)
             self.assertEqual(blocked.returncode, 3)
-            self.assertEqual((repo / ".tactics" / "testing.md").read_text(encoding="utf-8"), "# my custom testing notes\n")
+            self.assertEqual((repo / ".tactics" / "harness.md").read_text(encoding="utf-8"), "# my custom testing notes\n")
 
             # Force init, then corrupt manifest -> regenerate must fail with exit 2 (not overwrite)
             self.assertEqual(_run_orch(["init", "--defaults", "--offline", "--force"], repo, base).returncode, 0)

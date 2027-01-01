@@ -8,7 +8,9 @@ from typing import Callable
 
 from ai_tactics.domain.errors import ConfigValidationError
 from ai_tactics.domain.profile import (
+    MAX_CONTEXT_CHARS,
     ProjectProfile,
+    assert_no_secrets_or_personal_paths,
     build_default_profile,
     parse_profile,
     profile_to_dict,
@@ -16,6 +18,7 @@ from ai_tactics.domain.profile import (
 from ai_tactics.domain.scan import ProjectScanReport
 
 INTERVIEW_SECTIONS: tuple[str, ...] = (
+    "context",
     "philosophy",
     "coding",
     "architecture",
@@ -43,6 +46,8 @@ class Question:
     prompt: str
     kind: QuestionKind
     choices: tuple[str, ...] = ()
+    choice_labels: tuple[str, ...] = ()
+    example: str = ""
     optional: bool = False
     advanced: bool = False
     min_val: int | None = None
@@ -63,51 +68,106 @@ def _is_not_existing_arch(answers: dict[str, dict[str, object]]) -> bool:
     return answers.get("architecture", {}).get("style") != "existing"
 
 
-def _core_questions() -> tuple[Question, ...]:
+def _context_questions() -> tuple[Question, ...]:
     return (
-        Question("phil.priority", "philosophy", "priority", "Primary development priority?", QuestionKind.SINGLE_CHOICE,
-                 ("maintainability", "code_quality", "speed", "reliability", "learning", "balanced", "custom")),
-        Question("phil.strictness", "philosophy", "strictness", "Engineering strictness level?", QuestionKind.SINGLE_CHOICE,
-                 ("balanced", "strict", "relaxed")),
-        Question("phil.custom", "philosophy", "custom_priorities", "Custom priorities (comma-separated)?", QuestionKind.MULTI_CHOICE,
-                 optional=True, condition=_is_custom_priority),
-        Question("code.max_fn", "coding", "max_function_lines", "Max lines per function (or 'none' for unlimited)?",
-                 QuestionKind.INTEGER, optional=True, min_val=10, max_val=500, allow_none=True),
-        Question("code.max_params", "coding", "max_parameters", "Max parameters per function (or 'none')?",
-                 QuestionKind.INTEGER, optional=True, min_val=1, max_val=20, allow_none=True),
-        Question("code.types", "coding", "type_annotations", "Type annotation policy?", QuestionKind.SINGLE_CHOICE,
-                 ("recommended", "required", "optional", "none")),
-        Question("code.testing", "coding", "testing_requirement", "Testing requirement?", QuestionKind.SINGLE_CHOICE,
-                 ("required", "recommended", "optional")),
-        Question("arch.style", "architecture", "style", "Target architecture style ('existing' preserves current)?",
-                 QuestionKind.SINGLE_CHOICE, ("existing", "clean", "hexagonal", "layered", "modular_monolith", "custom")),
-        Question("arch.dep", "architecture", "dependency_direction", "Dependency direction?", QuestionKind.SINGLE_CHOICE,
-                 ("inward", "layered", "unconstrained"), condition=_is_not_existing_arch),
+        Question("ctx.purpose", "context", "purpose", "What does this project do?", QuestionKind.TEXT, optional=True,
+                 example="A booking site for small hair salons"),
+        Question("ctx.pitfalls", "context", "pitfalls", "What does AI often get wrong in this project?", QuestionKind.TEXT,
+                 optional=True, example="It rewrites files I did not ask it to touch"),
+        Question("ctx.sensitive", "context", "sensitive_areas", "Is there anything AI should check with you before changing?",
+                 QuestionKind.TEXT, optional=True, example="Payments, login, customer data"),
+        Question("ctx.done", "context", "done_criteria", "How do you know a task is finished?", QuestionKind.TEXT,
+                 optional=True, example="It runs without errors and I can see the change on screen"),
     )
 
 
-def _workflow_and_safety_questions() -> tuple[Question, ...]:
+def _preference_questions() -> tuple[Question, ...]:
     return (
-        Question("wf.orch", "workflow", "orchestration_enabled", "Enable Tactical Multi-Agent Orchestration?", QuestionKind.BOOLEAN),
-        Question("wf.formation", "workflow", "formation", "Review formation?", QuestionKind.SINGLE_CHOICE,
-                 ("double_center_back", "single_reviewer", "custom", "checks_only"), condition=_is_orchestration_enabled),
-        Question("wf.fix", "workflow", "max_fix_cycles", "Max automated fix cycles?", QuestionKind.INTEGER,
-                 min_val=0, max_val=10, condition=_is_orchestration_enabled),
-        Question("wf.dbg", "workflow", "debugger_escalation", "Enable debugger escalation on repeated test failures?",
+        Question("phil.priority", "philosophy", "priority", "What matters most to you?", QuestionKind.SINGLE_CHOICE,
+                 ("maintainability", "speed", "reliability", "learning", "code_quality", "balanced", "custom"),
+                 ("Easy to change later", "Getting it working quickly", "Not breaking", "Learning as I go",
+                  "Clean, polished code", "A balance of everything", "Something else (I'll describe it)")),
+        Question("phil.custom", "philosophy", "custom_priorities", "Describe your priorities, separated by commas.",
+                 QuestionKind.MULTI_CHOICE, optional=True, condition=_is_custom_priority),
+        Question("code.testing", "coding", "testing_requirement", "Should AI write automated tests for its changes?",
+                 QuestionKind.SINGLE_CHOICE, ("required", "recommended", "optional"),
+                 ("Yes, always", "When it makes sense", "Only if I ask")),
+        Question("perm.deps", "permissions", "install_dependencies", "May AI install new packages without asking?", QuestionKind.BOOLEAN),
+        Question("perm.push", "permissions", "git_push", "May AI upload (git push) your code without asking?", QuestionKind.BOOLEAN),
+        Question("comm.user_lang", "communication", "user_language", "Which language should AI use with you?", QuestionKind.TEXT,
+                 example="en, ko, ja"),
+        Question("comm.depth", "communication", "explanation_depth", "How much should AI explain?", QuestionKind.SINGLE_CHOICE,
+                 ("concise", "balanced", "detailed"),
+                 ("Just the essentials", "The main decisions", "Step by step, I'm new to this")),
+        Question("wf.orch", "workflow", "orchestration_enabled",
+                 "Set up several AIs to check each other's work? (advanced; you can add this later)", QuestionKind.BOOLEAN),
+        Question("wf.formation", "workflow", "formation", "How many AI reviewers should check each change?",
+                 QuestionKind.SINGLE_CHOICE, ("double_center_back", "single_reviewer", "checks_only"),
+                 ("Two, working separately (safest)", "One (uses fewer AI calls)", "None, only automated tests"),
+                 condition=_is_orchestration_enabled),
+    )
+
+
+def _advanced_questions() -> tuple[Question, ...]:
+    return (
+        Question("phil.strictness", "philosophy", "strictness", "How strictly should AI follow the rules?",
+                 QuestionKind.SINGLE_CHOICE, ("balanced", "strict", "relaxed"),
+                 ("Normally", "No exceptions without asking", "Loosely, as guidance"), advanced=True),
+        Question("code.max_fn", "coding", "max_function_lines", "Maximum lines per function?",
+                 QuestionKind.INTEGER, optional=True, advanced=True, min_val=10, max_val=500, allow_none=True),
+        Question("code.max_params", "coding", "max_parameters", "Maximum parameters per function?",
+                 QuestionKind.INTEGER, optional=True, advanced=True, min_val=1, max_val=20, allow_none=True),
+        Question("code.types", "coding", "type_annotations", "Type annotations?", QuestionKind.SINGLE_CHOICE,
+                 ("recommended", "required", "optional", "none"),
+                 ("Where the surrounding code uses them", "Always", "Up to the AI", "No rule"), advanced=True),
+        Question("arch.style", "architecture", "style", "How should code be organized?", QuestionKind.SINGLE_CHOICE,
+                 ("existing", "clean", "hexagonal", "layered", "modular_monolith", "custom"),
+                 ("Keep the current structure", "Clean Architecture", "Hexagonal (ports and adapters)", "Layered",
+                  "Modular monolith", "Custom"), advanced=True),
+        Question("arch.dep", "architecture", "dependency_direction", "Which way may dependencies point?",
+                 QuestionKind.SINGLE_CHOICE, ("inward", "layered", "unconstrained"),
+                 ("Inward, toward core logic", "Down, to lower layers", "No rule"), advanced=True,
+                 condition=_is_not_existing_arch),
+        Question("wf.fix", "workflow", "max_fix_cycles", "How many times may AI retry a failed change?", QuestionKind.INTEGER,
+                 advanced=True, min_val=0, max_val=10, condition=_is_orchestration_enabled),
+        Question("wf.dbg", "workflow", "debugger_escalation", "Call in a separate debugging AI when tests keep failing?",
                  QuestionKind.BOOLEAN, advanced=True, condition=_is_orchestration_enabled),
-        Question("perm.env", "permissions", "modify_environment", "Allow modifying environment / .env files?", QuestionKind.BOOLEAN),
-        Question("perm.deps", "permissions", "install_dependencies", "Allow installing dependencies automatically?", QuestionKind.BOOLEAN),
-        Question("perm.push", "permissions", "git_push", "Allow automatic git push?", QuestionKind.BOOLEAN),
-        Question("comm.user_lang", "communication", "user_language", "Preferred communication language (e.g. en, ko)?", QuestionKind.TEXT),
-        Question("comm.depth", "communication", "explanation_depth", "Code explanation depth?", QuestionKind.SINGLE_CHOICE,
-                 ("concise", "balanced", "detailed")),
-        Question("comm.learning", "communication", "learning_mode", "Enable learning-oriented explanations?", QuestionKind.BOOLEAN, advanced=True),
+        Question("perm.env", "permissions", "modify_environment", "May AI change environment (.env) files?", QuestionKind.BOOLEAN,
+                 advanced=True),
+        Question("comm.learning", "communication", "learning_mode", "Should AI teach unfamiliar concepts as it works?",
+                 QuestionKind.BOOLEAN, advanced=True),
     )
 
 
 def build_question_catalog() -> tuple[Question, ...]:
-    """Return the complete ordered interview question catalog."""
-    return _core_questions() + _workflow_and_safety_questions()
+    """Return every question; only plain-language, non-advanced ones are asked by default."""
+    return _context_questions() + _preference_questions() + _advanced_questions()
+
+
+def _parse_integer_answer(question: Question, text: str) -> int | None:
+    if question.allow_none and text.lower() in ("none", "null", "unlimited"):
+        return None
+    if not text.isascii():
+        raise ConfigValidationError("Please enter a whole number, such as 3.")
+    try:
+        val = int(text)
+    except ValueError as exc:
+        raise ConfigValidationError("Please enter a whole number, such as 3.") from exc
+    if question.min_val is not None and val < question.min_val:
+        raise ConfigValidationError(f"Value must be >= {question.min_val}.")
+    if question.max_val is not None and val > question.max_val:
+        raise ConfigValidationError(f"Value must be <= {question.max_val}.")
+    return val
+
+
+def _parse_text_answer(question: Question, text: str) -> str:
+    if question.optional and text.lower() in ("none", "-"):
+        return ""
+    cleaned = text.replace("`", "'")
+    if len(cleaned) > MAX_CONTEXT_CHARS:
+        raise ConfigValidationError(f"Please keep the answer under {MAX_CONTEXT_CHARS} characters.")
+    assert_no_secrets_or_personal_paths(cleaned, "your answer")
+    return cleaned
 
 
 def parse_question_answer(question: Question, raw_input: str, current_default: object) -> object:
@@ -127,24 +187,12 @@ def parse_question_answer(question: Question, raw_input: str, current_default: o
             return question.choices[int(text) - 1]
         if text in question.choices:
             return text
-        raise ConfigValidationError(f"Choose one of: {', '.join(question.choices)}")
+        raise ConfigValidationError(f"Please type a number from 1 to {len(question.choices)}.")
     if question.kind == QuestionKind.INTEGER:
-        if question.allow_none and text.lower() in ("none", "null", "unlimited"):
-            return None
-        if not text.isascii():
-            raise ConfigValidationError("Please enter a valid ASCII integer.")
-        try:
-            val = int(text)
-        except ValueError as exc:
-            raise ConfigValidationError("Please enter a valid integer.") from exc
-        if question.min_val is not None and val < question.min_val:
-            raise ConfigValidationError(f"Value must be >= {question.min_val}.")
-        if question.max_val is not None and val > question.max_val:
-            raise ConfigValidationError(f"Value must be <= {question.max_val}.")
-        return val
+        return _parse_integer_answer(question, text)
     if question.kind == QuestionKind.MULTI_CHOICE:
         return [part.strip() for part in text.split(",") if part.strip()]
-    return text
+    return _parse_text_answer(question, text)
 
 
 class InterviewSession:
@@ -176,7 +224,7 @@ class InterviewSession:
         for q in self._catalog:
             if self._section_filter and q.section != self._section_filter:
                 continue
-            if q.advanced and not self._include_advanced:
+            if q.advanced and not (self._include_advanced or self._section_filter):
                 continue
             if q.condition is not None and not q.condition(self.answers):
                 continue

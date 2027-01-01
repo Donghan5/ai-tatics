@@ -17,6 +17,8 @@ def apply_result_to_dict(res: HarnessApplyResult) -> dict[str, object]:
         "manual_edits": list(res.manual_edits),
         "files": [{"path": d.path, "status": d.status} for d in res.diffs],
         "diffs": {d.path: d.unified_diff for d in res.diffs if d.unified_diff},
+        "notes": list(res.notes),
+        "needs_handoff": res.needs_handoff,
     }
 
 
@@ -33,6 +35,11 @@ def render_apply_result_text(res: HarnessApplyResult) -> str:
                 lines.append(diff.unified_diff.rstrip("\n"))
     if res.manual_edits:
         lines.append(f"  [WARN] Manual edits detected in: {', '.join(res.manual_edits)}")
+    lines.extend(f"  [NOTE] {note}" for note in res.notes)
+    if res.written and any(d.path == "orchestrator.toml" and d.status == "create" for d in res.diffs):
+        lines.append("  Next: review orchestrator.toml, commit it with .tactics/, then run 'orch roster init --tool <cli>'.")
+    if res.written and res.needs_handoff:
+        lines += ["", "Next: open your AI coding agent in this project and say:", '  "Run `orch handoff` and follow its instructions."']
     return "\n".join(lines)
 
 

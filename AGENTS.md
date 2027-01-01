@@ -8,7 +8,7 @@ Keep this file separate from the harnesses and skills AI Tactics generates for u
 - Read the user's task, this file, and `SPEC.md` in full. `SPEC.md` is the canonical product and architecture contract; this guide defines engineering rules, architecture boundaries, development workflow, and verification obligations.
 - Inspect `git status --short`, relevant source, tests, and `Makefile`. Preserve unrelated work. Distinguish target behavior in `SPEC.md` from shipped behavior in every report; never claim undocumented or unimplemented features exist.
 - For scoped tasks, change only what the task requires. For full implementation work, follow Section 8 (Implementation Priorities) milestone by milestone.
-- Write code, comments, CLI output, tests, and public documentation in English. Answer the user in their language.
+- Write code, comments, CLI output, tests, and public documentation in English. Exception: interactive setup screens also ship Korean wording in `cli/interview_text.py`; keep both languages complete. Answer the user in their language.
 - Do not publish, push, merge, deploy, select a license, modify personal agent settings, or incur live model charges without explicit authorization. Use temporary `HOME`, `XDG_*`, and `PREFIX` directories for development and tests.
 
 ### Critical distinction: internal rules vs. user-generated rules

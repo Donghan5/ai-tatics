@@ -158,6 +158,20 @@ def _detect_languages(files: list[str]) -> tuple[DetectedFact, ...]:
     )
 
 
+def _detect_source_globs(files: list[str]) -> tuple[DetectedFact, ...]:
+    evidence_map: dict[str, list[str]] = {}
+    for rel in files:
+        path = Path(rel)
+        if path.suffix.lower() not in EXT_TO_LANG or path.parts[0].startswith("."):
+            continue
+        glob = f"{path.parts[0]}/**" if len(path.parts) > 1 else f"*{path.suffix}"
+        evidence_map.setdefault(glob, []).append(rel)
+    return tuple(
+        DetectedFact("source_glob", glob, Confidence.HIGH, tuple(paths[:3]))
+        for glob, paths in sorted(evidence_map.items())
+    )
+
+
 def _read_optional_text(path: Path) -> tuple[str | None, str | None]:
     if path.is_symlink() or not path.is_file():
         return None, None
@@ -351,4 +365,5 @@ class ProjectScannerAdapter:
             existing_instructions=instructions,
             existing_configs=configs,
             uncertainties=tuple(uncertainties),
+            source_globs=_detect_source_globs(files),
         )

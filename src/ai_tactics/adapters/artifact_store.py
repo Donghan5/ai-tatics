@@ -10,10 +10,10 @@ from pathlib import Path
 from typing import Callable
 
 from ai_tactics.domain.errors import ConfigValidationError, ExecutionError, UnsafePathError
-from ai_tactics.domain.harness import ALLOWED_HARNESS_PATHS
+from ai_tactics.domain.harness import ALLOWED_HARNESS_PATHS, LEGACY_HARNESS_PATHS
 
 MAX_READ_BYTES = 1024 * 1024
-READ_ALLOWLIST = ALLOWED_HARNESS_PATHS | frozenset({
+READ_ALLOWLIST = ALLOWED_HARNESS_PATHS | LEGACY_HARNESS_PATHS | frozenset({
     ".tactics/profile.json",
     ".tactics/manifest.json",
 })

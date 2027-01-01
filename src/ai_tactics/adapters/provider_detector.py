@@ -24,7 +24,8 @@ def _is_inside_directory(resolved_path: str, directory: str) -> bool:
         return True
 
 
-def _resolve_safe_executable(executable: str, repo_root: str | None) -> tuple[str | None, str | None]:
+def resolve_safe_executable(executable: str, repo_root: str | None) -> tuple[str | None, str | None]:
+    """Resolve an executable on PATH, refusing relative paths and files inside the repository."""
     if not os.path.isabs(executable) and (os.sep in executable or (os.altsep and os.altsep in executable)):
         return None, "Refused relative executable path."
     resolved = shutil.which(executable)
@@ -69,7 +70,7 @@ class ProviderDetectorAdapter:
                     DetectedProvider(name, executable, None, False, None, False, (), DEFAULT_UNVERIFIED_CAPABILITIES, bindings, "disabled in providers.toml")
                 )
                 continue
-            resolved, res_err = _resolve_safe_executable(executable, repo_root)
+            resolved, res_err = resolve_safe_executable(executable, repo_root)
             version, probe_err = _probe_version(resolved) if resolved else (None, res_err)
             available = resolved is not None and probe_err is None
             results.append(

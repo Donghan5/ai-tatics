@@ -42,7 +42,7 @@ class InterviewEngineTests(unittest.TestCase):
         session.set_answer(wf_q, True)
         updated_ids = [q.qid for q in session.visible_questions()]
         self.assertIn("wf.formation", updated_ids)
-        self.assertIn("wf.fix", updated_ids)
+        self.assertNotIn("wf.fix", updated_ids)
 
     def test_interactive_navigation_back_skip_edit_and_confirm(self) -> None:
         scan = _python_scan()
@@ -50,29 +50,34 @@ class InterviewEngineTests(unittest.TestCase):
         # Answer priority=code_quality, go :back, change to maintainability, jump :review,
         # edit coding section (set max_function_lines=60, skip optional params, defaults), then confirm.
         inputs = iter([
+            "A shop",
+            ":skip",
+            "Payments",
+            "",
             "code_quality",
             ":back",
             "maintainability",
             ":review",
             "edit coding",
-            "60",
-            ":skip",
-            "required",
-            "required",
+            "recommended",
+            "edit 99",
+            "edit 1",
+            "Uses `make run`",
             "confirm",
         ])
         profile = run_interactive_interview(session, scan, input_fn=lambda _: next(inputs), output_fn=lambda _: None)
         self.assertIsNotNone(profile)
         assert profile is not None
         self.assertEqual(profile.philosophy.priority, "maintainability")
-        self.assertEqual(profile.coding.max_function_lines, 60)
-        self.assertEqual(profile.coding.type_annotations, "required")
+        self.assertEqual(profile.coding.testing_requirement, "recommended")
+        self.assertEqual(profile.context.purpose, "Uses 'make run'")
+        self.assertEqual(profile.context.sensitive_areas, "Payments")
 
     def test_cancellation_saves_draft_and_resumes_cleanly(self) -> None:
         scan = _python_scan()
         session = create_default_session(scan)
         saved_drafts: list[dict[str, object]] = []
-        inputs = iter(["reliability", "strict", ":quit"])
+        inputs = iter(["A shop", "", "", "", "reliability", "required", ":quit"])
         result = run_interactive_interview(
             session,
             scan,
@@ -85,8 +90,8 @@ class InterviewEngineTests(unittest.TestCase):
 
         resumed = InterviewSession.from_draft_dict(build_default_profile(scan), saved_drafts[0])
         self.assertEqual(resumed.answers["philosophy"]["priority"], "reliability")
-        self.assertEqual(resumed.answers["philosophy"]["strictness"], "strict")
-        self.assertEqual(resumed.index, 2)
+        self.assertEqual(resumed.answers["context"]["purpose"], "A shop")
+        self.assertEqual(resumed.index, 6)
 
     def test_partial_section_update_preserves_detected_clean_architecture(self) -> None:
         scan = replace(
@@ -98,7 +103,7 @@ class InterviewEngineTests(unittest.TestCase):
         session = InterviewSession(base, section_filter="coding")
         qids = [q.qid for q in session.visible_questions()]
         self.assertTrue(all(q.startswith("code.") for q in qids))
-        inputs = iter(["--12", "80", "4", "required", "required", "confirm"])
+        inputs = iter(["required", "--12", "80", "4", "required", "confirm"])
         updated = run_interactive_interview(session, scan, input_fn=lambda _: next(inputs), output_fn=lambda _: None)
         assert updated is not None
         self.assertEqual(updated.coding.max_function_lines, 80)

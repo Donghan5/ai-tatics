@@ -13,6 +13,7 @@ from ai_tactics.application.orchestration_use_cases import OrchestrationUseCases
 from ai_tactics.application.use_cases import FoundationUseCases
 from ai_tactics.cli.envelope import build_error_envelope, build_success_envelope, dump_envelope
 from ai_tactics.cli.harness_handler import (
+    handle_handoff,
     handle_init,
     handle_integrate,
     handle_interview,
@@ -145,6 +146,7 @@ def _dispatch(
             "interview": handle_interview,
             "validate": handle_validate,
             "regenerate": handle_regenerate,
+            "handoff": handle_handoff,
             "preset": handle_preset,
         }
         handler = m2_map.get(args.command)
@@ -217,7 +219,7 @@ def execute_cli(
         return _dispatch(args, use_cases, harness, integration, orchestration, observability, working_dir, stdout)
     except TacticsError as exc:
         return _emit_error(want_json, cmd_name, exc, stdout, stderr)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, EOFError):
         err = TacticsError("INTERRUPTED", "Operation interrupted by user.", ExitCode.INTERRUPTED)
         return _emit_error(want_json, cmd_name, err, stdout, stderr)
     except Exception as exc:

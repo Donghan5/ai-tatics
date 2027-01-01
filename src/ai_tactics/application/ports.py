@@ -75,6 +75,14 @@ class HarnessProviderPort(Protocol):
     ) -> str: ...
 
 
+class AgentLauncherPort(Protocol):
+    """Opens a user-controlled coding agent session in the current terminal."""
+
+    def resolve_executable(self, executable: str, repo_root: str) -> str | None: ...
+
+    def open_session(self, command: tuple[str, ...], working_dir: str) -> None: ...
+
+
 class HarnessStorePort(Protocol):
     """Persistence port for .tactics/ profile, manifest, derived artifacts, and integrations."""
 

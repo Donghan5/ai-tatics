@@ -35,14 +35,7 @@ def render_managed_section_body(profile: ProjectProfile) -> str:
         "## AI Tactics Project Harness",
         "",
         f"This repository uses **AI Tactics** (`orch`) for `{profile.project.name}`.",
-        "Read and follow the mandatory policy blocks in `.tactics/` before making changes:",
-        "",
-        "- `.tactics/profile.json` — Canonical project preferences and policy boundaries",
-        "- `.tactics/architecture.md` — Architecture style and dependency direction",
-        "- `.tactics/clean-code.md` — Coding standards and complexity limits",
-        "- `.tactics/testing.md` — Verification and testing requirements",
-        "- `.tactics/permissions.md` — Protected paths and autonomy restrictions",
-        "- `.tactics/workflow.md` — Planning, review formation, and communication preferences",
+        "Read and follow `.tactics/harness.md` before making changes.",
         "",
         "Run `orch validate --json` to verify configuration integrity.",
     ]
@@ -133,6 +126,7 @@ def render_skill_md(profile: ProjectProfile) -> str:
         "## Supported Natural-Language Requests\n\n"
         "- *\"Initialize AI Tactics for this project.\"* → `orch init --defaults --offline --json --non-interactive`\n"
         "- *\"Update my coding preferences.\"* → `orch interview --section coding` (interactive TTY required)\n"
+        "- *\"Write the project harness.\"* → run `orch handoff` and follow its instructions\n"
         "- *\"Regenerate the project harness.\"* → `orch regenerate --offline --dry-run --json` then `orch regenerate --offline --json`\n"
         "- *\"Apply my personal development preset.\"* → `orch init --preset personal --offline --json --non-interactive`\n"
         "- *\"Validate project harness configuration.\"* → `orch validate --json` / `orch doctor --json`\n\n"

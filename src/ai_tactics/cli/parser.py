@@ -62,7 +62,7 @@ def _add_preset_subparsers(sub: argparse._SubParsersAction[OrchArgumentParser]) 
     _add_common_flags(p_imp, suppress_defaults=True)
 
 
-def _add_m2_subparsers(sub: argparse._SubParsersAction[OrchArgumentParser]) -> None:
+def _add_init_subparser(sub: argparse._SubParsersAction[OrchArgumentParser]) -> None:
     init_p = sub.add_parser("init", help="Scan project, build profile, and generate harness.")
     init_p.add_argument("--defaults", action="store_true", help="Use recommended defaults from scanner.")
     init_p.add_argument("--interview", action="store_true", help="Run interactive Python interview.")
@@ -73,8 +73,19 @@ def _add_m2_subparsers(sub: argparse._SubParsersAction[OrchArgumentParser]) -> N
     init_p.add_argument("--resume", action="store_true", help="Resume saved interview draft.")
     init_p.add_argument("--advanced", action="store_true", help="Include advanced interview questions.")
     init_p.add_argument("--force", action="store_true", help="Overwrite existing profile or manual edits.")
+    init_p.add_argument(
+        "--with-orchestration", action="store_true",
+        help="Enable orchestration and create orchestrator.toml (never overwrites an existing one).",
+    )
+    init_p.add_argument(
+        "--check", action="append", default=[], metavar="COMMAND",
+        help="Check command for orchestrator.toml (repeatable; requires --with-orchestration).",
+    )
     _add_common_flags(init_p, suppress_defaults=True)
 
+
+def _add_m2_subparsers(sub: argparse._SubParsersAction[OrchArgumentParser]) -> None:
+    _add_init_subparser(sub)
     int_p = sub.add_parser("interview", help="Run full or single-section profile interview.")
     int_p.add_argument("--section", default=None, help="Update a single profile section.")
     int_p.add_argument("--resume", action="store_true", help="Resume saved interview draft.")
@@ -89,6 +100,9 @@ def _add_m2_subparsers(sub: argparse._SubParsersAction[OrchArgumentParser]) -> N
     reg_p.add_argument("--provider", default=None, help="Approved AI provider name from providers.toml.")
     reg_p.add_argument("--force", action="store_true", help="Overwrite manually edited artifacts.")
     _add_common_flags(reg_p, suppress_defaults=True)
+
+    hand_p = sub.add_parser("handoff", help="Print instructions for your coding agent to complete the harness.")
+    _add_common_flags(hand_p, suppress_defaults=True)
 
     intg_p = sub.add_parser("integrate", help="Opt-in managed section or SKILL.md integration.")
     intg_p.add_argument("providers", nargs="*", help="Target(s): claude, codex, gemini, skill.")

@@ -10,6 +10,7 @@ from ai_tactics.domain.errors import ConfigValidationError
 from ai_tactics.domain.scan import ProjectScanReport
 
 PROFILE_SCHEMA_VERSION = 1
+MAX_CONTEXT_CHARS = 2000
 
 VALID_PRIORITIES = frozenset({"speed", "maintainability", "code_quality", "learning", "reliability", "balanced", "custom"})
 VALID_STRICTNESS = frozenset({"relaxed", "balanced", "strict"})
@@ -105,6 +106,16 @@ class CommunicationConfig:
 
 
 @dataclass(frozen=True)
+class ContextConfig:
+    """Project knowledge only a person can supply, in their own words (empty means unanswered)."""
+
+    purpose: str = ""
+    pitfalls: str = ""
+    sensitive_areas: str = ""
+    done_criteria: str = ""
+
+
+@dataclass(frozen=True)
 class ProjectProfile:
     """Canonical shared project development profile (.tactics/profile.json)."""
 
@@ -116,6 +127,7 @@ class ProjectProfile:
     workflow: WorkflowConfig
     permissions: PermissionsConfig
     communication: CommunicationConfig
+    context: ContextConfig = ContextConfig()
 
 
 def assert_no_secrets_or_personal_paths(obj: object, context: str = "profile") -> None:
@@ -253,6 +265,21 @@ def _parse_permissions(raw: dict[str, object]) -> PermissionsConfig:
     )
 
 
+def _parse_context(raw: dict[str, object]) -> ContextConfig:
+    """Parse the optional context section; profiles written by earlier versions omit it."""
+    if "context" not in raw:
+        return ContextConfig()
+    fields = ("purpose", "pitfalls", "sensitive_areas", "done_criteria")
+    tbl = _req_table(raw, "context", set(fields))
+    values: dict[str, str] = {}
+    for key in fields:
+        val = tbl.get(key, "")
+        if not isinstance(val, str) or len(val) > MAX_CONTEXT_CHARS:
+            raise ConfigValidationError(f"context.{key} must be a string of at most {MAX_CONTEXT_CHARS} characters.")
+        values[key] = val.strip()
+    return ContextConfig(**values)
+
+
 def _validate_cross_field_rules(wf: WorkflowConfig, perms: PermissionsConfig) -> None:
     if wf.formation == "double_center_back" and wf.independent_reviewers < 2:
         raise ConfigValidationError("formation 'double_center_back' requires independent_reviewers >= 2.")
@@ -266,7 +293,7 @@ def _validate_cross_field_rules(wf: WorkflowConfig, perms: PermissionsConfig) ->
 
 def parse_profile(raw: dict[str, object]) -> ProjectProfile:
     """Strictly validate a raw JSON dict into a ProjectProfile (schema_version = 1)."""
-    allowed_top = {"schema_version", "project", "philosophy", "coding", "architecture", "workflow", "permissions", "communication"}
+    allowed_top = {"schema_version", "project", "philosophy", "coding", "architecture", "workflow", "permissions", "communication", "context"}
     unknown = set(raw) - allowed_top
     if unknown:
         raise ConfigValidationError(f"Unknown top-level keys in profile.json: {sorted(unknown)}")
@@ -300,7 +327,7 @@ def parse_profile(raw: dict[str, object]) -> ProjectProfile:
     )
     wf, perms = _parse_workflow(raw), _parse_permissions(raw)
     _validate_cross_field_rules(wf, perms)
-    return ProjectProfile(PROFILE_SCHEMA_VERSION, _parse_project(raw), phil, _parse_coding(raw), arch, wf, perms, comm)
+    return ProjectProfile(PROFILE_SCHEMA_VERSION, _parse_project(raw), phil, _parse_coding(raw), arch, wf, perms, comm, _parse_context(raw))
 
 
 def _tuples_to_lists(obj: object) -> object:

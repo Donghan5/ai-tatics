@@ -138,7 +138,8 @@ def build_single_tool_roster(tool: str) -> RosterConfig:
     return RosterConfig(ROSTER_SCHEMA_VERSION, profiles, quotas, roles)
 
 
-def _toml_quote(value: str) -> str:
+def quote_toml_string(value: str) -> str:
+    """Return value as an escaped TOML basic string."""
     escaped = (
         value.replace("\\", "\\\\")
         .replace('"', '\\"')
@@ -155,16 +156,16 @@ def render_roster_toml(roster: RosterConfig) -> str:
     for name, prof in roster.profiles.items():
         lines.extend([
             f"[profiles.{name}]",
-            f"tool = {_toml_quote(prof.tool)}",
-            f"binding = {_toml_quote(prof.binding)}",
-            f"tier = {_toml_quote(prof.tier)}",
-            f"quota = {_toml_quote(prof.quota)}",
+            f"tool = {quote_toml_string(prof.tool)}",
+            f"binding = {quote_toml_string(prof.binding)}",
+            f"tier = {quote_toml_string(prof.tier)}",
+            f"quota = {quote_toml_string(prof.quota)}",
             "",
         ])
     for name, quota in roster.quotas.items():
         lines.extend([f"[quotas.{name}]", f"max_calls_per_run = {quota.max_calls_per_run}", ""])
     lines.append("[roles]")
     for role_id, candidates in roster.roles.items():
-        rendered = ", ".join(_toml_quote(c) for c in candidates)
+        rendered = ", ".join(quote_toml_string(c) for c in candidates)
         lines.append(f"{role_id} = [{rendered}]")
     return "\n".join(lines) + "\n"

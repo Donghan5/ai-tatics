@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 
+from ai_tactics.adapters.agent_launcher import TerminalAgentLauncherAdapter
 from ai_tactics.adapters.agent_runner import SubprocessAgentRunnerAdapter
 from ai_tactics.adapters.ai_harness_provider import SubprocessHarnessProviderAdapter
 from ai_tactics.adapters.artifact_store import HarnessStoreAdapter
@@ -38,7 +39,8 @@ def build_use_cases() -> tuple[
     clock = SystemClockAdapter()
     foundation = FoundationUseCases(SystemInfoAdapter(), scanner, ProviderDetectorAdapter(), config_store)
     harness = HarnessUseCases(
-        scanner, config_store, harness_store, PresetStoreAdapter(), DraftStoreAdapter(), clock, SubprocessHarnessProviderAdapter()
+        scanner, config_store, harness_store, PresetStoreAdapter(), DraftStoreAdapter(), clock,
+        SubprocessHarnessProviderAdapter(), TerminalAgentLauncherAdapter(),
     )
     integration = IntegrationUseCases(scanner, config_store, harness_store, clock)
     observability = ObservabilityUseCases(scanner, FileHistoryStoreAdapter(), clock)

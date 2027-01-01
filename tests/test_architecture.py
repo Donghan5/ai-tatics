@@ -34,6 +34,7 @@ ALLOWED_DOMAIN_STDLIB = frozenset({
     "json",
     "math",
     "re",
+    "shlex",
     "string",
     "typing",
 })

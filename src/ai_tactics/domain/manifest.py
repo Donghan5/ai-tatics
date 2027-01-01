@@ -8,20 +8,28 @@ import re
 from dataclasses import dataclass
 
 from ai_tactics.domain.errors import ConfigValidationError
-from ai_tactics.domain.harness import ALLOWED_HARNESS_PATHS
+from ai_tactics.domain.harness import (
+    ALLOWED_HARNESS_PATHS,
+    LEGACY_HARNESS_PATHS,
+    PlannedArtifact,
+    extract_policy_block,
+    replace_policy_block,
+)
 
 MANIFEST_SCHEMA_VERSION = 1
 SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+VALID_OWNERSHIP = frozenset({"generated", "customized"})
 VALID_MODES = frozenset({"offline", "ai"})
 
 
 @dataclass(frozen=True)
 class ArtifactRecord:
-    """Tracked generated artifact entry in .tactics/manifest.json."""
+    """Tracked harness file: orch owns its rules block, and the guide too until someone edits it."""
 
     path: str
     sha256: str
     ownership: str = "generated"
+    policy_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -64,19 +72,21 @@ def _parse_artifacts(raw_arts: object) -> tuple[ArtifactRecord, ...]:
     seen: set[str] = set()
     records: list[ArtifactRecord] = []
     for entry in raw_arts:
-        if not isinstance(entry, dict) or set(entry) - {"path", "sha256", "ownership"}:
+        if not isinstance(entry, dict) or set(entry) - {"path", "sha256", "ownership", "policy_sha256"}:
             raise ConfigValidationError("Invalid artifact entry in manifest.json.")
         path = entry.get("path")
-        if not isinstance(path, str) or path not in ALLOWED_HARNESS_PATHS:
+        if not isinstance(path, str) or path not in ALLOWED_HARNESS_PATHS | LEGACY_HARNESS_PATHS:
             raise ConfigValidationError(f"Disallowed artifact path in manifest.json: {path!r}")
         if path in seen:
             raise ConfigValidationError(f"Duplicate artifact path in manifest.json: {path!r}")
         seen.add(path)
         sha = _require_sha256(entry.get("sha256"), f"artifacts[{path}].sha256")
         ownership = entry.get("ownership", "generated")
-        if ownership != "generated":
+        if not isinstance(ownership, str) or ownership not in VALID_OWNERSHIP:
             raise ConfigValidationError(f"Unsupported artifact ownership in manifest.json: {ownership!r}")
-        records.append(ArtifactRecord(path, sha, ownership))
+        policy = entry.get("policy_sha256")
+        policy_sha = None if policy is None else _require_sha256(policy, f"artifacts[{path}].policy_sha256")
+        records.append(ArtifactRecord(path, sha, ownership, policy_sha))
     return tuple(records)
 
 
@@ -132,6 +142,50 @@ def parse_manifest(raw: dict[str, object]) -> HarnessManifest:
     )
 
 
+def _artifact_record_to_dict(record: ArtifactRecord) -> dict[str, str]:
+    entry = {"path": record.path, "sha256": record.sha256, "ownership": record.ownership}
+    if record.policy_sha256 is not None:
+        entry["policy_sha256"] = record.policy_sha256
+    return entry
+
+
+def build_artifact_record(artifact: PlannedArtifact) -> ArtifactRecord:
+    """Record the file hash, the hash of its rules block, and who owns the guide."""
+    content = artifact.content or ""
+    ownership = "customized" if artifact.is_customized else "generated"
+    return ArtifactRecord(
+        artifact.path, compute_sha256(content), ownership, compute_sha256(extract_policy_block(content))
+    )
+
+
+def find_artifact_record(manifest: HarnessManifest | None, path: str) -> ArtifactRecord | None:
+    """Return the tracked record for a path, if any."""
+    return next((a for a in manifest.artifacts if a.path == path), None) if manifest else None
+
+
+def has_customized_guide(record: ArtifactRecord | None, current: str | None) -> bool:
+    """Return whether someone edited a tracked harness outside its intact rules block."""
+    if record is None or current is None or _has_modified_rules(record, current):
+        return False
+    return record.ownership == "customized" or compute_sha256(current) != record.sha256
+
+
+def preserve_customized_guide(
+    planned: PlannedArtifact, record: ArtifactRecord | None, current: str | None
+) -> PlannedArtifact:
+    """Update only the rules block when an agent or person has written the guide."""
+    if current is None or planned.content is None or not has_customized_guide(record, current):
+        return planned
+    updated = replace_policy_block(current, extract_policy_block(planned.content))
+    return PlannedArtifact(planned.path, updated, is_customized=True)
+
+
+def plan_legacy_removals(manifest: HarnessManifest | None) -> tuple[PlannedArtifact, ...]:
+    """Plan deletion of tracked files from the earlier five-file layout."""
+    tracked = manifest.artifacts if manifest else ()
+    return tuple(PlannedArtifact(a.path, None) for a in tracked if a.path in LEGACY_HARNESS_PATHS)
+
+
 def serialize_manifest_json(manifest: HarnessManifest) -> str:
     """Deterministically serialize HarnessManifest to UTF-8 JSON."""
     payload = {
@@ -142,8 +196,7 @@ def serialize_manifest_json(manifest: HarnessManifest) -> str:
         "generation_mode": manifest.generation_mode,
         "generated_at": manifest.generated_at,
         "artifacts": [
-            {"path": a.path, "sha256": a.sha256, "ownership": a.ownership}
-            for a in manifest.artifacts
+            _artifact_record_to_dict(a) for a in manifest.artifacts
         ],
         "managed_sections": [
             {"path": s.path, "marker_id": s.marker_id, "sha256": s.sha256}
@@ -153,16 +206,22 @@ def serialize_manifest_json(manifest: HarnessManifest) -> str:
     return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
 
 
+def _has_modified_rules(record: ArtifactRecord, content: str) -> bool:
+    if record.policy_sha256 is None:
+        return compute_sha256(content) != record.sha256
+    return compute_sha256(extract_policy_block(content)) != record.policy_sha256
+
+
 def detect_manual_edits(
     manifest: HarnessManifest | None,
     current_files: dict[str, str | None],
 ) -> tuple[str, ...]:
-    """Return relative paths of generated artifacts whose current hash differs from manifest."""
+    """Return relative paths of generated artifacts whose orch-owned content was changed."""
     if manifest is None:
         return ()
     modified: list[str] = []
     for record in manifest.artifacts:
         content = current_files.get(record.path)
-        if content is not None and compute_sha256(content) != record.sha256:
+        if content is not None and _has_modified_rules(record, content):
             modified.append(record.path)
     return tuple(sorted(modified))

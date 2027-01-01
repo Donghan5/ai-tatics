@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+from dataclasses import replace
 from typing import TextIO
 
 from ai_tactics.application.harness_use_cases import HarnessApplyResult, HarnessUseCases
@@ -19,9 +21,27 @@ from ai_tactics.cli.harness_renderer import (
     render_validation_text,
     validation_result_to_dict,
 )
-from ai_tactics.cli.interview_ui import confirm_diff_apply, prompt_init_mode, run_interactive_interview
-from ai_tactics.domain.errors import ConfigValidationError, ExitCode, TacticsError
+from ai_tactics.cli.interview_text import SETUP_TEXTS, SetupText
+from ai_tactics.cli.interview_ui import (
+    confirm_save,
+    prompt_agent_launch,
+    prompt_check_command,
+    prompt_init_mode,
+    prompt_setup_language,
+    render_handoff_outcome,
+    render_orchestration_steps,
+    run_interactive_interview,
+)
+from ai_tactics.domain.errors import ConfigValidationError, ExecutionError, ExitCode, TacticsError
 from ai_tactics.domain.interview import InterviewSession, create_default_session
+from ai_tactics.domain.orchestrator_template import (
+    ORCHESTRATOR_PATH,
+    OrchestrationSetup,
+    enable_orchestration,
+    has_reliable_checks,
+    parse_check_command,
+    select_check_facts,
+)
 from ai_tactics.domain.preset import preset_to_dict
 from ai_tactics.domain.profile import ProjectProfile
 from ai_tactics.domain.scan import ProjectScanReport
@@ -33,6 +53,22 @@ def _emit(json_mode: bool, command: str, status: str, data: dict[str, object], t
     else:
         print(text, file=out)
     return int(ExitCode.SUCCESS)
+
+
+def _can_prompt(args: argparse.Namespace) -> bool:
+    return not args.non_interactive and not args.json_output and sys.stdin.isatty()
+
+
+def _choose_setup_text(args: argparse.Namespace, profile: ProjectProfile | None = None) -> SetupText:
+    """Reuse the language already chosen in this command or saved in the profile; otherwise ask once."""
+    chosen = getattr(args, "setup_text", None)
+    if chosen is None and profile is not None:
+        chosen = SETUP_TEXTS.get(profile.communication.user_language)
+    if chosen is None:
+        locale = os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or ""
+        chosen = prompt_setup_language("ko" if locale.startswith("ko") else "en")
+    args.setup_text = chosen
+    return chosen
 
 
 def _require_interactive(args: argparse.Namespace) -> None:
@@ -58,16 +94,51 @@ def _apply_with_tty_confirmation(
     profile: ProjectProfile,
     mode: str,
     allow_existing: bool,
+    setup: OrchestrationSetup | None = None,
 ) -> HarnessApplyResult:
-    if not args.dry_run and not args.non_interactive and not args.json_output and sys.stdin.isatty():
+    if not args.dry_run and _can_prompt(args):
         preview = harness.apply_profile_offline(
-            root, scan, profile, mode, dry_run=True, force=args.force, allow_existing_profile=allow_existing
+            root, scan, profile, mode, dry_run=True, force=args.force, allow_existing_profile=allow_existing, setup=setup
         )
-        if not confirm_diff_apply(render_apply_result_text(preview)):
+        if not confirm_save(preview, _choose_setup_text(args, profile)):
             raise TacticsError("CANCELLED", "Aborted without modifying files.", ExitCode.INTERRUPTED)
     return harness.apply_profile_offline(
-        root, scan, profile, mode, dry_run=args.dry_run, force=args.force, allow_existing_profile=allow_existing
+        root, scan, profile, mode, args.dry_run, args.force, allow_existing_profile=allow_existing, setup=setup
     )
+
+
+def _build_starting_profile(scan: ProjectScanReport, text: SetupText) -> ProjectProfile:
+    profile = create_default_session(scan).build_profile(scan)
+    return replace(profile, communication=replace(profile.communication, user_language=text.language))
+
+
+def _offer_handoff(args: argparse.Namespace, harness: HarnessUseCases, working_dir: str, text: SetupText) -> str:
+    """Offer to open an installed agent; return the message that closes the setup."""
+    agents = harness.list_launchable_agents(working_dir) if _can_prompt(args) and sys.stdout.isatty() else ()
+    agent = prompt_agent_launch(agents, text) if agents else None
+    if agent is None:
+        return text.handoff_steps
+    print(text.launch_opening.format(agent.label), flush=True)
+    try:
+        outcome = harness.open_handoff_session(working_dir, agent)
+    except ExecutionError as exc:
+        return f"\n{exc.message}\n{text.handoff_steps}"
+    return render_handoff_outcome(outcome, agent, text)
+
+
+def _finish_guided_setup(
+    args: argparse.Namespace, harness: HarnessUseCases, working_dir: str, res: HarnessApplyResult, text: SetupText, out: TextIO
+) -> int:
+    """Close an interactive setup by guiding the user through the handoff."""
+    if not res.written:
+        print(render_apply_result_text(res), file=out)
+        return int(ExitCode.SUCCESS)
+    print(text.saved, file=out, flush=True)
+    print(_offer_handoff(args, harness, working_dir, text) if res.needs_handoff else text.guide_kept, file=out)
+    extra = render_orchestration_steps(res, text)
+    if extra:
+        print(extra, file=out)
+    return int(ExitCode.SUCCESS)
 
 
 def _run_interview_flow(
@@ -75,68 +146,112 @@ def _run_interview_flow(
     harness: HarnessUseCases,
     working_dir: str,
     out: TextIO,
-    command_name: str,
     section: str | None,
     allow_existing: bool,
+    setup: OrchestrationSetup | None = None,
 ) -> int:
     _require_interactive(args)
+    if getattr(args, "provider", None):
+        raise ConfigValidationError(
+            "'--provider' is not supported with the interview.",
+            ("Finish the interview, then ask your coding agent to run 'orch handoff'.",),
+        )
     root, scan = harness.resolve_target_root(working_dir)
     existing = harness.load_optional_profile(root) if allow_existing else None
     if section and existing is None:
         existing = harness.load_existing_profile(root)
     draft = harness.load_interview_draft(root) if getattr(args, "resume", False) and not section else None
-    base_profile = existing or create_default_session(scan).build_profile(scan)
+    text = _choose_setup_text(args, existing)
+    base_profile = existing or _build_starting_profile(scan, text)
+    if setup is not None:
+        base_profile = enable_orchestration(base_profile)
     if draft is not None:
         session = InterviewSession.from_draft_dict(base_profile, draft)
     else:
         session = InterviewSession(base_profile, section_filter=section, include_advanced=getattr(args, "advanced", False))
     save_cb = None if args.dry_run else (lambda d: harness.save_interview_draft(root, d))
-    profile = run_interactive_interview(session, scan, on_save_draft=save_cb)
+    profile = run_interactive_interview(session, scan, on_save_draft=save_cb, text=text)
     if profile is None:
         raise TacticsError("INTERRUPTED", "Interview cancelled.", ExitCode.INTERRUPTED)
     mode = f"interview:{section}" if section else "interview"
-    res = _apply_with_tty_confirmation(args, harness, root, scan, profile, mode, allow_existing)
+    res = _apply_with_tty_confirmation(args, harness, root, scan, profile, mode, allow_existing, setup)
     if not args.dry_run and res.written:
         harness.clear_interview_draft(root)
-    return _emit(args.json_output, command_name, "ok", apply_result_to_dict(res), render_apply_result_text(res), out)
+    return _finish_guided_setup(args, harness, working_dir, res, text, out)
+
+
+def _resolve_init_mode(args: argparse.Namespace) -> str | None:
+    flags = (("defaults", args.defaults), ("interview", args.interview), ("preset", bool(args.preset)), ("manual", args.manual))
+    chosen = [name for name, is_set in flags if is_set]
+    if len(chosen) > 1:
+        raise ConfigValidationError(f"Specify only one init mode, got: {', '.join(chosen)}.")
+    return chosen[0] if chosen else None
+
+
+def _prompt_required_init_mode(args: argparse.Namespace) -> str:
+    if not _can_prompt(args):
+        raise TacticsError(
+            "NON_INTERACTIVE_MODE_REQUIRED",
+            "Non-interactive init requires --defaults or --preset <name>.",
+            ExitCode.INPUT_ERROR,
+            ("Re-run with 'orch init --defaults --offline --non-interactive'.",),
+        )
+    return prompt_init_mode(_choose_setup_text(args))
+
+
+def _collect_orchestration_setup(
+    args: argparse.Namespace, harness: HarnessUseCases, working_dir: str
+) -> OrchestrationSetup | None:
+    """Gather explicit check commands, prompting only when the scan is not reliable."""
+    if not args.with_orchestration:
+        if args.check:
+            raise ConfigValidationError("'--check' requires '--with-orchestration'.")
+        return None
+    if args.check:
+        return OrchestrationSetup(tuple(parse_check_command(text) for text in args.check))
+    _, scan = harness.resolve_target_root(working_dir)
+    if ORCHESTRATOR_PATH in scan.existing_configs or has_reliable_checks(scan) or not _can_prompt(args):
+        return OrchestrationSetup()
+    suggested = tuple(fact.value for fact in select_check_facts(scan))
+    return OrchestrationSetup(prompt_check_command(suggested, text=_choose_setup_text(args)))
+
+
+def _has_existing_profile(harness: HarnessUseCases, working_dir: str) -> bool:
+    root, _ = harness.resolve_target_root(working_dir)
+    return harness.load_optional_profile(root) is not None
 
 
 def handle_init(args: argparse.Namespace, harness: HarnessUseCases, working_dir: str, out: TextIO) -> int:
     """Handle `orch init` across defaults, interview, preset, manual, and TTY menu modes."""
-    chosen = [
-        n for n, on in (("defaults", args.defaults), ("interview", args.interview), ("preset", bool(args.preset)), ("manual", args.manual)) if on
-    ]
-    if len(chosen) > 1:
-        raise ConfigValidationError(f"Specify only one init mode, got: {', '.join(chosen)}.")
-    mode = chosen[0] if chosen else None
-    if mode is None:
-        if args.non_interactive or args.json_output or not sys.stdin.isatty():
-            raise TacticsError(
-                "NON_INTERACTIVE_MODE_REQUIRED",
-                "Non-interactive init requires --defaults or --preset <name>.",
-                ExitCode.INPUT_ERROR,
-                ("Re-run with 'orch init --defaults --offline --non-interactive'.",),
-            )
-        mode = prompt_init_mode()
+    mode = _resolve_init_mode(args)
     if args.offline and args.provider:
         raise ConfigValidationError("Cannot combine '--offline' and '--provider'.")
-    provider = args.provider
-    if mode == "defaults":
-        res = harness.init_defaults(working_dir, dry_run=args.dry_run, force=args.force, provider=provider)
+    setup = _collect_orchestration_setup(args, harness, working_dir)
+    if mode is None and setup is not None and _has_existing_profile(harness, working_dir):
+        res = harness.regenerate_offline(
+            working_dir, args.dry_run, args.force, args.provider, explicit_offline=args.offline, setup=setup
+        )
         return _emit(args.json_output, "init", "ok", apply_result_to_dict(res), render_apply_result_text(res), out)
-    if mode == "preset":
+    mode = mode or _prompt_required_init_mode(args)
+    if mode == "defaults":
+        res = harness.init_defaults(working_dir, args.dry_run, args.force, args.provider, setup)
+    elif mode == "preset":
         preset_name = args.preset
         if not preset_name:
             _require_interactive(args)
             preset_name = input("Preset name> ").strip()
-        res = harness.init_preset(working_dir, preset_name, dry_run=args.dry_run, force=args.force, provider=provider)
-        return _emit(args.json_output, "init", "ok", apply_result_to_dict(res), render_apply_result_text(res), out)
-    return _run_interview_flow(args, harness, working_dir, out, "init", section=None, allow_existing=False)
+        res = harness.init_preset(working_dir, preset_name, args.dry_run, args.force, args.provider, setup)
+    else:
+        return _run_interview_flow(args, harness, working_dir, out, None, allow_existing=False, setup=setup)
+    chosen_text = getattr(args, "setup_text", None)
+    if chosen_text is not None:
+        return _finish_guided_setup(args, harness, working_dir, res, chosen_text, out)
+    return _emit(args.json_output, "init", "ok", apply_result_to_dict(res), render_apply_result_text(res), out)
 
 
 def handle_interview(args: argparse.Namespace, harness: HarnessUseCases, working_dir: str, out: TextIO) -> int:
     """Handle `orch interview [--section <name>] [--resume]`."""
-    return _run_interview_flow(args, harness, working_dir, out, "interview", section=args.section, allow_existing=True)
+    return _run_interview_flow(args, harness, working_dir, out, section=args.section, allow_existing=True)
 
 
 def handle_validate(args: argparse.Namespace, harness: HarnessUseCases, working_dir: str, out: TextIO) -> int:
@@ -165,6 +280,12 @@ def handle_regenerate(args: argparse.Namespace, harness: HarnessUseCases, workin
         explicit_offline=args.offline,
     )
     return _emit(args.json_output, "regenerate", "ok", apply_result_to_dict(res), render_apply_result_text(res), out)
+
+
+def handle_handoff(args: argparse.Namespace, harness: HarnessUseCases, working_dir: str, out: TextIO) -> int:
+    """Handle `orch handoff`: print the task for the user's own coding agent."""
+    prompt = harness.build_handoff(working_dir)
+    return _emit(args.json_output, "handoff", "ok", {"prompt": prompt}, prompt.rstrip("\n"), out)
 
 
 def handle_integrate(

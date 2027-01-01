@@ -10,7 +10,7 @@ from pathlib import Path
 
 from ai_tactics.adapters.artifact_store import HarnessStoreAdapter
 from ai_tactics.domain.errors import ConfigValidationError, ExecutionError, UnsafePathError
-from ai_tactics.domain.harness import ALLOWED_HARNESS_PATHS
+from ai_tactics.domain.harness import ALLOWED_HARNESS_PATHS, LEGACY_HARNESS_PATHS
 from ai_tactics.domain.manifest import parse_manifest
 from ai_tactics.domain.preset import (
     apply_preset_to_scan,
@@ -125,7 +125,7 @@ class ProfileAndPresetTests(unittest.TestCase):
                 ".tactics/clean-code.md": "# overwritten\n",
             }
             with self.assertRaises(ExecutionError):
-                store.apply_files_atomically(str(root), files, ALLOWED_HARNESS_PATHS | {".tactics/manifest.json"})
+                store.apply_files_atomically(str(root), files, LEGACY_HARNESS_PATHS | {".tactics/manifest.json"})
 
             # Manifest must be scheduled last; overwritten clean-code.md must be restored with original mode.
             self.assertEqual(replace_order, ["architecture.md", "clean-code.md", "manifest.json"])

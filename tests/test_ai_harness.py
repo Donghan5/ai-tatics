@@ -63,7 +63,7 @@ def _write_fake_ai_cli(fake_bin: Path, repo_path: str) -> None:
         "req = json.loads(sys.stdin.read())\n"
         "assert req['constraints']['no_direct_file_writes'] is True\n"
         "print(json.dumps({'schema_version': 1, 'artifacts': [\n"
-        "  {'path': '.tactics/architecture.md', 'content': '## Tailored Python Notes\\nKeep modules small.\\n'}\n"
+        "  {'path': '.tactics/harness.md', 'content': '## Tailored Python Notes\\nKeep modules small.\\n'}\n"
         "]}))\n",
         encoding="utf-8",
     )
@@ -83,16 +83,16 @@ class AiHarnessTests(unittest.TestCase):
             parse_ai_harness_response(json.dumps({"schema_version": 1, "artifacts": [{"path": "../AGENTS.md", "content": "x"}]}))
         with self.assertRaises(ExecutionError):
             parse_ai_harness_response(
-                json.dumps({"schema_version": 1, "artifacts": [{"path": ".tactics/architecture.md", "content": "a" * 40000}]}),
+                json.dumps({"schema_version": 1, "artifacts": [{"path": ".tactics/harness.md", "content": "a" * 40000}]}),
                 max_artifact_bytes=32768,
             )
         with self.assertRaises(UnsafePathError):
             parse_ai_harness_response(
-                json.dumps({"schema_version": 1, "artifacts": [{"path": ".tactics/architecture.md", "content": "<!-- ai-tactics:policy:begin -->"}]})
+                json.dumps({"schema_version": 1, "artifacts": [{"path": ".tactics/harness.md", "content": "<!-- ai-tactics:policy:begin -->"}]})
             )
         with self.assertRaises(UnsafePathError):
             parse_ai_harness_response(
-                json.dumps({"schema_version": 1, "artifacts": [{"path": ".tactics/permissions.md", "content": "git_push: true\n"}]}),
+                json.dumps({"schema_version": 1, "artifacts": [{"path": ".tactics/harness.md", "content": "git_push: true\n"}]}),
                 profile=profile,
             )
         self.assertEqual(_classify_provider("mygem", "/usr/bin/gemini"), "unverified:gemini")
@@ -104,10 +104,10 @@ class AiHarnessTests(unittest.TestCase):
         req = build_harness_request_envelope(profile, scan)
         self.assertEqual(req["schema_version"], 1)
         ai_arts = parse_ai_harness_response(
-            json.dumps({"schema_version": 1, "artifacts": [{"path": ".tactics/architecture.md", "content": "## Custom AI Guidance\nUse clean boundaries.\n"}]})
+            json.dumps({"schema_version": 1, "artifacts": [{"path": ".tactics/harness.md", "content": "## Custom AI Guidance\nUse clean boundaries.\n"}]})
         )
         merged = merge_ai_with_mandatory_policies(profile, scan, None, ai_arts)
-        arch = next(a for a in merged if a.path == ".tactics/architecture.md")
+        arch = next(a for a in merged if a.path == ".tactics/harness.md")
         self.assertIn("<!-- ai-tactics:policy:begin -->", arch.content)
         self.assertIn("## Custom AI Guidance", arch.content)
 
@@ -140,7 +140,7 @@ class AiHarnessTests(unittest.TestCase):
 
             applied = _run_orch(["init", "--defaults", "--provider", "fake-ai", "--json"], repo, base, fake_bin)
             self.assertEqual(applied.returncode, 0, applied.stderr)
-            arch_text = (repo / ".tactics" / "architecture.md").read_text(encoding="utf-8")
+            arch_text = (repo / ".tactics" / "harness.md").read_text(encoding="utf-8")
             self.assertIn("<!-- ai-tactics:policy:begin -->", arch_text)
             self.assertIn("## Tailored Python Notes", arch_text)
             manifest = json.loads((repo / ".tactics" / "manifest.json").read_text(encoding="utf-8"))
